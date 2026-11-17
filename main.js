@@ -65,11 +65,17 @@ function buildMenu() {
       ],
     },
     {
+      label: 'Ekle',
+      submenu: [
+        { label: 'Tablo... (Word)', click: () => send('menu', 'insert-table') },
+      ],
+    },
+    {
       label: 'Görünüm',
       submenu: [
-        { label: 'Yakınlaştır', role: 'zoomIn' },
-        { label: 'Uzaklaştır', role: 'zoomOut' },
-        { label: 'Sıfırla', role: 'resetZoom' },
+        { label: 'Yakınlaştır', accelerator: 'CmdOrCtrl+=', click: () => send('menu', 'zoom-in') },
+        { label: 'Uzaklaştır', accelerator: 'CmdOrCtrl+-', click: () => send('menu', 'zoom-out') },
+        { label: 'Sıfırla', accelerator: 'CmdOrCtrl+0', click: () => send('menu', 'zoom-reset') },
         { type: 'separator' },
         { label: 'Geliştirici Araçları', role: 'toggleDevTools' },
       ],
@@ -103,11 +109,11 @@ ipcMain.handle('open-file', async () => {
   const ext = path.extname(filePath).toLowerCase();
   try {
     if (ext === '.docx') {
-      const html = await readWord(filePath);
-      return { type: 'word', path: filePath, html };
+      const doc = await readWord(filePath);
+      return { type: 'word', path: filePath, html: doc.html, xml: doc.xml, numbering: doc.numbering };
     }
     if (['.xlsx', '.xls', '.csv', '.xlsm'].includes(ext)) {
-      const sheets = readExcel(filePath);
+      const sheets = await readExcel(filePath);
       return { type: 'excel', path: filePath, sheets };
     }
     return { error: 'Desteklenmeyen dosya türü: ' + ext };
@@ -134,7 +140,7 @@ ipcMain.handle('save-file', async (_evt, payload) => {
     } else {
       const lower = filePath.toLowerCase();
       if (!/\.(xlsx|xls|csv)$/.test(lower)) filePath += '.xlsx';
-      writeExcel(filePath, payload.sheets);
+      await writeExcel(filePath, payload.sheets);
     }
     return { path: filePath };
   } catch (e) {

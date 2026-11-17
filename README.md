@@ -14,20 +14,37 @@ Word (.docx) ve Excel (.xlsx / .xls / .csv) dosyalarını açıp düzenleyebilen
 ## Özellikler
 
 **Word**
-- .docx aç / kaydet / farklı kaydet
-- Kalın, italik, altı çizili, üstü çizili
+- .docx aç / kaydet / farklı kaydet (yazı tipi, boyut, renk ve tablolar dosyada korunur)
+- Kalın, **ince** (hafif), italik, altı çizili, üstü çizili
+- Yazı tipi (Calibri, Arial, Times New Roman, Georgia, Verdana, Tahoma, Trebuchet MS, Segoe UI, Courier New, Comic Sans MS) ve punto seçimi
+- Yazı rengi ve vurgu (arka plan) rengi: palet ya da özel renk
 - Başlık 1-2-3, normal paragraf
 - Sola / ortaya / sağa hizalama, iki yana yaslama
 - Madde işaretli ve numaralı liste
+- **Tablolar:** **Tablo ▾** menüsünden satır × sütun ve renkli stil (Mavi, Yeşil, Turuncu, Kırmızı, Mor, Gri, Sade) seçerek ekle; Tab ile hücreler arasında gez (son hücrede yeni satır açılır); sağ tıkla satır/sütun ekle-sil, stil değiştir, hücre/satır rengi ver, tabloyu sil
 - Geri al / yinele
 
 **Excel**
 - .xlsx / .xls / .csv aç, .xlsx veya .csv olarak kaydet
-- Hücreye yazma, formül çubuğu, formüller (`=A1+B1`, `=SUM(A1:A5)`)
-- Satır / sütun ekle-sil
+- Hücreye yazma, formül çubuğu
+- **Formül hesaplama:** `=A1+B1`, `=TOPLA(A1:A5)` / `=SUM(A1:A5)`, ORTALAMA/AVERAGE, MİN/MIN, MAK/MAX, SAY/COUNT, YUVARLA/ROUND, MUTLAK/ABS, KAREKÖK/SQRT, ÇARPIM/PRODUCT, EĞER/IF, VE/AND, YADA/OR, MOD, KUVVET/POWER, UZUNLUK/LEN, BİRLEŞTİR/CONCAT; sonuçlar hücrede anında görünür (formül hücreleri mavi), hata kodları (#SAYI/0!, #AD?, #DÖNGÜ! …)
+- **Σ Toplam ▾:** seçili sütunların altına / satırın sağına toplam, ortalama, say, en küçük, en büyük formülü ekler (Alt+= toplam); seçim yapınca araç çubuğunda anlık **Toplam · Ortalama · Sayı** görünür; sütun menüsünde **Sütunu topla**
+- **Hücre biçimi:** yazı tipi, punto, kalın, ince, italik, altı çizili, yazı rengi, dolgu rengi, sola/ortaya/sağa hizalama (Ctrl+B / I / U); **⌫ Biçim** ile temizle; biçimler .xlsx'e kaydedilir ve geri okunur
+- **▦ Tablo ▾:** seçili alana (ya da tıklanan hücrenin etrafındaki dolu bloğa) renkli tablo stili: başlık satırı dolgulu, veri satırları şeritli, kenarlıklı
+- **Doldurma tutamacı:** seçimin sağ alt köşesindeki mavi kareyi sürükle: sayı serileri (1, 2 → 3, 4 …), "Ürün 1 → Ürün 2", formüller kaydırılarak kopyalanır; çift tık komşu sütun kadar aşağı doldurur
+- **Hızlı kopyalama:** Ctrl+D üstteki hücreyi aşağı, Ctrl+R soldakini sağa kopyalar; kopyala/yapıştır biçimleri ve formülleri (göreli başvurular kaydırılarak) taşır; tek hücreyi kopyalayıp çoklu seçime yapıştırınca tümü dolar; sağ tık menüsünde **Yalnızca değerleri yapıştır**, **Biçimi kopyala / Biçimi yapıştır**
+- Sonsuz tablo: aşağı / sağa kaydırdıkça satır ve sütunlar kendiliğinden eklenir
+- Satır / sütun ekleme: üste, alta, sola, sağa, en başa, en sona (araç çubuğundaki **Satır ▾ / Sütun ▾** menüleri veya sağ tık)
+- Satır / sütun silme, temizleme, bir adım yukarı/aşağı ya da sola/sağa taşıma
+- Sütun ve satır başlıklarını sürükleyerek taşıma (mavi çizgi hedefi gösterir)
+- Sütun genişliği / satır yüksekliği: başlık kenarını sürükle, çift tıkla sığdır/sıfırla veya menüden piksel gir; boyutlar .xlsx'e kaydedilir
+- Çoklu seçim: sürükle, Shift+tık, Shift+ok; başlığa tıklayınca tüm satır/sütun seçilir; seçimde Delete temizler, Ctrl+C / Ctrl+X kopyalar/keser
 - Birden fazla sayfa: ekle, yeniden adlandır, sil
 - Enter / Tab / ok tuşlarıyla hücreler arasında gezinme
 - Excel'den kopyalanan çok hücreli veriyi yapıştırma
+
+**Her iki editör**
+- Yakınlaştırma: araç çubuğundaki − / % / + düğmeleri, Ctrl+fare tekerleği, Ctrl++ / Ctrl+− / Ctrl+0
 
 ## Kısayollar
 
@@ -39,15 +56,22 @@ Word (.docx) ve Excel (.xlsx / .xls / .csv) dosyalarını açıp düzenleyebilen
 | Ctrl+N | Yeni Word belgesi |
 | Ctrl+Shift+N | Yeni Excel tablosu |
 | Ctrl+B / I / U | Kalın / İtalik / Altı çizili |
+| Ctrl+D / Ctrl+R | Aşağı / sağa doldur (Excel) |
+| Alt+= | Otomatik toplam (Excel) |
+| F2 / çift tık | Formül hücresini düzenle (Excel) |
+| Tab | Tabloda sonraki hücre (Word) |
+| Ctrl++ / Ctrl+− / Ctrl+0 | Yakınlaştır / uzaklaştır / sıfırla (Ctrl+tekerlek de çalışır) |
+| Shift+ok / Shift+tık | Çoklu hücre seçimi (Excel) |
+| Sağ tık | Satır / sütun / hücre menüsü (Excel) |
 
 ## Sınırlamalar
 
-Asgari bir editördür: Word'de resim, tablo, sayfa düzeni, yazı tipi/renk ayarları (hizalama kaydedilir ancak dosya yeniden açıldığında sola döner); Excel'de hücre biçimlendirme, grafik ve formül hesaplama (formüller kaydedilir, Excel'de açıldığında hesaplanır) desteklenmez.
+Basit bir editördür: Word'de resim, sayfa düzeni, üstbilgi/altbilgi ve iç içe tablolar desteklenmez. Excel'de grafik, birleştirilmiş hücre ve sayı biçimi (para birimi, tarih vb.) yoktur; formül desteği yukarıdaki işlevlerle sınırlıdır (tanınmayan işlevler #AD? gösterir, ancak dosyada korunur ve Excel'de hesaplanır). "İnce" yazı yalnızca Light yüzü olan yazı tiplerinde (Calibri, Segoe UI) dosyaya yazılır. .xls ve .csv biçimlerinde hücre biçimleri kaydedilmez.
 
 ## Dosyalar
 
 - `main.js` – Electron ana süreç, menü ve dosya diyalogları
-- `office.js` – Word/Excel okuma-yazma mantığı
+- `office.js` – Word/Excel okuma-yazma mantığı (.xlsx için `exceljs`, .xls/.csv için `xlsx`, .docx için `docx` + ham XML okuma)
 - `renderer.js` – Arayüz (Word ve Excel editörleri)
 - `index.html`, `style.css` – Arayüz yapısı ve görünümü
 - `build/` – Uygulama simgesi (icon.svg, icon.png, icon.ico) ve simge üretme betiği

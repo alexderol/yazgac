@@ -1,16 +1,129 @@
 const path = require('path');
 const fs = require('fs');
-const XLSX = require('xlsx');
+const XLSX = require('xlsx');          // .xls ve .csv için
+const ExcelJS = require('exceljs');    // .xlsx için (hücre biçimleri destekli)
 const mammoth = require('mammoth');
 const {
   Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, LevelFormat,
+  Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType,
 } = require('docx');
 
-// ---------- Excel okuma / yazma ----------
+let JSZip = null;
+try { JSZip = require('jszip'); } catch { /* yoksa mammoth ile devam */ }
 
-function readExcel(filePath) {
-  const wb = XLSX.readFile(filePath, { cellDates: false });
-  const sheets = wb.SheetNames.map((name) => {
+const LIGHT_FONTS = ['Calibri', 'Segoe UI'];
+const DEFAULT_FONT = 'Calibri', DEFAULT_SIZE = 11;
+
+// ---------- Yardımcılar ----------
+
+// "1,5" / "1.5" / "1.234,56" => sayı; değilse null
+function parseNumber(s) {
+  let t = String(s).trim().replace(/\s/g, '');
+  if (t === '' || t.startsWith('=')) return null;
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  if (!/^[-+]?(\d+(\.\d*)?|\.\d+)(e[-+]?\d+)?$/i.test(t)) return null;
+  const n = Number(t);
+  return isFinite(n) ? n : null;
+}
+
+const hex6 = (c) => String(c || '').replace('#', '').slice(-6).toUpperCase();
+const argb = (c) => 'FF' + hex6(c);
+const argbToHex = (a) => (a && a.length >= 6 ? '#' + a.slice(-6).toLowerCase() : null);
+
+function dateText(d) {
+  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+}
+
+// ---------- Excel okuma ----------
+
+function scalarText(v) {
+  if (v === null || v === undefined) return '';
+  if (v instanceof Date) return dateText(v);
+  if (typeof v === 'object') {
+    if (v.richText) return v.richText.map((t) => t.text).join('');
+    if (v.text !== undefined && v.text !== null) return String(typeof v.text === 'object' && v.text.richText ? v.text.richText.map((t) => t.text).join('') : v.text);
+    if (v.error) return String(v.error);
+    if (v.result !== undefined && v.result !== null) return scalarText(v.result);
+    return '';
+  }
+  if (typeof v === 'boolean') return v ? 'DOĞRU' : 'YANLIŞ';
+  return String(v);
+}
+
+function cellText(cell) {
+  const v = cell.value;
+  if (v === null || v === undefined) return '';
+  if (cell.type === ExcelJS.ValueType.Formula || (typeof v === 'object' && (v.formula || v.sharedFormula))) {
+    let f = null;
+    try { f = cell.formula; } catch { f = v.formula || null; }
+    if (f) return '=' + f;
+    return scalarText(v.result);
+  }
+  return scalarText(v);
+}
+
+function cellFormat(cell) {
+  const out = {};
+  const f = cell.font || {};
+  if (f.bold) out.b = true;
+  if (f.italic) out.i = true;
+  if (f.underline) out.u = true;
+  if (f.strike) out.s = true;
+  if (f.name) {
+    let name = String(f.name);
+    if (/ Light$/i.test(name)) { out.light = true; name = name.replace(/ Light$/i, ''); }
+    if (name.toLowerCase() !== DEFAULT_FONT.toLowerCase()) out.font = name;
+  }
+  if (f.size && Number(f.size) !== DEFAULT_SIZE) out.size = Number(f.size);
+  if (f.color && f.color.argb) { const h = argbToHex(f.color.argb); if (h && h !== '#000000') out.color = h; }
+  const fill = cell.fill;
+  if (fill && fill.type === 'pattern' && fill.pattern === 'solid' && fill.fgColor && fill.fgColor.argb) {
+    const h = argbToHex(fill.fgColor.argb);
+    if (h) out.fill = h;
+  }
+  const al = cell.alignment && cell.alignment.horizontal;
+  if (al === 'left' || al === 'center' || al === 'right') out.align = al;
+  const b = cell.border;
+  if (b && ['top', 'left', 'bottom', 'right'].some((k) => b[k] && b[k].style)) out.border = true;
+  return Object.keys(out).length ? out : null;
+}
+
+async function readXlsx(filePath) {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(filePath);
+  const sheets = [];
+  wb.eachSheet((ws) => {
+    const data = [];
+    const fmt = {};
+    ws.eachRow({ includeEmpty: false }, (row, rn) => {
+      const r = rn - 1;
+      while (data.length <= r) data.push([]);
+      row.eachCell({ includeEmpty: false }, (cell, cn) => {
+        const c = cn - 1;
+        while (data[r].length < c) data[r].push('');
+        data[r][c] = cellText(cell);
+        const f = cellFormat(cell);
+        if (f) fmt[`${r},${c}`] = f;
+      });
+    });
+    // Birleştirilmiş hücreler: yalnızca sol üst değeri korunur (SheetJS ile aynı davranış)
+    const colWidths = {};
+    ws.columns.forEach((col, i) => {
+      if (col && col.width && !col.hidden) colWidths[i] = Math.round(col.width * 7 + 5);
+    });
+    const rowHeights = {};
+    ws.eachRow({ includeEmpty: true }, (row, rn) => {
+      if (row.height && !row.hidden) rowHeights[rn - 1] = Math.round(row.height * 96 / 72);
+    });
+    sheets.push({ name: ws.name, data, colWidths, rowHeights, fmt });
+  });
+  return sheets;
+}
+
+// .xls / .csv: SheetJS (biçim yok)
+function readLegacy(filePath) {
+  const wb = XLSX.readFile(filePath, { cellDates: false, cellStyles: true });
+  return wb.SheetNames.map((name) => {
     const ws = wb.Sheets[name];
     const data = [];
     if (ws['!ref']) {
@@ -28,61 +141,183 @@ function readExcel(filePath) {
         data.push(row);
       }
     }
-    return { name, data };
+    const colWidths = {};
+    (ws['!cols'] || []).forEach((col, i) => {
+      if (!col || col.hidden) return;
+      let px = null;
+      if (col.width != null) px = col.width * 7;
+      else if (col.wch != null) px = col.wch * 7 + 5;
+      else if (col.wpx != null) px = col.wpx;
+      if (px) colWidths[i] = Math.round(px);
+    });
+    const rowHeights = {};
+    (ws['!rows'] || []).forEach((row, i) => {
+      if (!row || row.hidden) return;
+      const pt = row.hpt != null ? row.hpt : row.hpx;
+      if (pt) rowHeights[i] = Math.round(pt * 96 / 72);
+    });
+    return { name, data, colWidths, rowHeights, fmt: {} };
   });
-  return sheets;
 }
 
-function writeExcel(filePath, sheets) {
+async function readExcel(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.xlsx' || ext === '.xlsm') return readXlsx(filePath);
+  return readLegacy(filePath);
+}
+
+// ---------- Excel yazma ----------
+
+async function writeXlsx(filePath, sheets) {
+  const wb = new ExcelJS.Workbook();
+  wb.calcProperties.fullCalcOnLoad = true; // Excel açılışta formülleri yeniden hesaplasın
+  sheets.forEach((sheet) => {
+    const safeName = (sheet.name || 'Sayfa').slice(0, 31).replace(/[\\/?*[\]:]/g, '_');
+    const ws = wb.addWorksheet(safeName);
+    sheet.data.forEach((row, r) => row.forEach((v, c) => {
+      if (v === '' || v === null || v === undefined) return;
+      const s = String(v);
+      const cell = ws.getCell(r + 1, c + 1);
+      if (s.startsWith('=') && s.length > 1) {
+        const res = sheet.calc ? sheet.calc[`${r},${c}`] : undefined;
+        cell.value = res !== undefined ? { formula: s.slice(1), result: res } : { formula: s.slice(1) };
+      } else {
+        const n = parseNumber(s);
+        cell.value = n !== null ? n : s;
+      }
+    }));
+    Object.entries(sheet.fmt || {}).forEach(([k, f]) => {
+      const [r, c] = k.split(',').map(Number);
+      const cell = ws.getCell(r + 1, c + 1);
+      const font = {};
+      if (f.b) font.bold = true;
+      if (f.i) font.italic = true;
+      if (f.u) font.underline = true;
+      if (f.s) font.strike = true;
+      const base = f.font || DEFAULT_FONT;
+      font.name = f.light && LIGHT_FONTS.includes(base) ? `${base} Light` : base;
+      font.size = f.size || DEFAULT_SIZE;
+      if (f.color) font.color = { argb: argb(f.color) };
+      cell.font = font;
+      if (f.fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argb(f.fill) } };
+      if (f.align) cell.alignment = { horizontal: f.align, vertical: 'bottom' };
+      if (f.border) {
+        const side = { style: 'thin', color: { argb: 'FF8A9099' } };
+        cell.border = { top: side, left: side, bottom: side, right: side };
+      }
+    });
+    Object.entries(sheet.colWidths || {}).forEach(([i, px]) => { if (px > 0) ws.getColumn(Number(i) + 1).width = Math.max(1, Math.round(((px - 5) / 7) * 100) / 100); });
+    Object.entries(sheet.rowHeights || {}).forEach(([i, px]) => { if (px > 0) ws.getRow(Number(i) + 1).height = Math.round((px * 72 / 96) * 100) / 100; });
+  });
+  await wb.xlsx.writeFile(filePath);
+}
+
+function writeLegacy(filePath, sheets, bookType) {
   const wb = XLSX.utils.book_new();
   sheets.forEach((sheet) => {
     const aoa = sheet.data.map((row) => row.map((v) => {
       if (v === '' || v === null || v === undefined) return null;
       const s = String(v);
-      if (s.startsWith('=') && s.length > 1) return { t: 'n', v: 0, f: s.slice(1) }; // formül
-      // Sayı mı? (Türkçe virgül de kabul et)
-      const normalized = s.replace(/\s/g, '').replace(',', '.');
-      if (/^-?\d+(\.\d+)?$/.test(normalized)) return Number(normalized);
-      return s;
+      if (s.startsWith('=') && s.length > 1) return { t: 'n', v: 0, f: s.slice(1) };
+      const n = parseNumber(s);
+      return n !== null ? n : s;
     }));
     const ws = XLSX.utils.aoa_to_sheet(aoa.length ? aoa : [[]]);
+    const cols = [];
+    Object.entries(sheet.colWidths || {}).forEach(([i, px]) => { if (px > 0) cols[Number(i)] = { width: Math.round((px / 7) * 100) / 100 }; });
+    if (cols.length) ws['!cols'] = cols;
+    const rows = [];
+    Object.entries(sheet.rowHeights || {}).forEach(([i, px]) => { if (px > 0) rows[Number(i)] = { hpt: Math.round((px * 72 / 96) * 100) / 100 }; });
+    if (rows.length) ws['!rows'] = rows;
     const safeName = (sheet.name || 'Sayfa').slice(0, 31).replace(/[\\/?*[\]:]/g, '_');
     XLSX.utils.book_append_sheet(wb, ws, safeName);
   });
-  wb.Workbook = { CalcPr: { fullCalcOnLoad: true } }; // Excel açılışta formülleri hesaplasın
-  const ext = path.extname(filePath).toLowerCase();
-  const bookType = ext === '.csv' ? 'csv' : ext === '.xls' ? 'biff8' : 'xlsx';
+  wb.Workbook = { CalcPr: { fullCalcOnLoad: true } };
   XLSX.writeFile(wb, filePath, { bookType });
+}
+
+async function writeExcel(filePath, sheets) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.csv') return writeLegacy(filePath, sheets, 'csv');
+  if (ext === '.xls') return writeLegacy(filePath, sheets, 'biff8');
+  return writeXlsx(filePath, sheets);
 }
 
 // ---------- Word okuma / yazma ----------
 
+// Ham XML'i (renk, yazı tipi, tablo dolguları için) ve mammoth HTML'ini (yedek) birlikte döndürür
 async function readWord(filePath) {
-  const result = await mammoth.convertToHtml({ path: filePath }, { styleMap: ['u => u', 'strike => s'] });
-  return result.value;
+  const out = { xml: null, numbering: null, html: '' };
+  if (JSZip) {
+    try {
+      const zip = await JSZip.loadAsync(fs.readFileSync(filePath));
+      const doc = zip.file('word/document.xml');
+      if (doc) out.xml = await doc.async('string');
+      const num = zip.file('word/numbering.xml');
+      if (num) out.numbering = await num.async('string');
+    } catch { out.xml = null; }
+  }
+  try {
+    const result = await mammoth.convertToHtml({ path: filePath }, { styleMap: ['u => u', 'strike => s'] });
+    out.html = result.value;
+  } catch (e) {
+    if (!out.xml) throw e;
+  }
+  return out;
+}
+
+function makeRun(r) {
+  const o = { text: r.text || '', bold: !!r.bold, italics: !!r.italic, strike: !!r.strike };
+  if (r.underline) o.underline = {};
+  let font = r.font || null;
+  if (r.light) { const base = font || DEFAULT_FONT; if (LIGHT_FONTS.includes(base)) font = `${base} Light`; }
+  if (font) o.font = font;
+  if (r.size) o.size = Math.round(r.size * 2);
+  if (r.color) o.color = hex6(r.color);
+  if (r.fill) o.shading = { type: ShadingType.CLEAR, color: 'auto', fill: hex6(r.fill) };
+  return new TextRun(o);
+}
+
+function makeParagraph(b) {
+  const runs = (b.runs || []).map(makeRun);
+  const opts = { children: runs.length ? runs : [new TextRun('')] };
+  if (b.heading === 1) opts.heading = HeadingLevel.HEADING_1;
+  else if (b.heading === 2) opts.heading = HeadingLevel.HEADING_2;
+  else if (b.heading === 3) opts.heading = HeadingLevel.HEADING_3;
+  if (b.align === 'center') opts.alignment = AlignmentType.CENTER;
+  else if (b.align === 'right') opts.alignment = AlignmentType.RIGHT;
+  else if (b.align === 'justify') opts.alignment = AlignmentType.JUSTIFIED;
+  if (b.list === 'bullet') opts.bullet = { level: 0 };
+  else if (b.list === 'number') opts.numbering = { reference: 'numaralar', level: 0 };
+  return new Paragraph(opts);
+}
+
+function makeTable(t) {
+  const side = { style: BorderStyle.SINGLE, size: 4, color: hex6(t.border || '#999999') };
+  const colCount = Math.max(...t.rows.map((cells) => cells.reduce((n, c) => n + (c.colspan || 1), 0)));
+  const rows = t.rows.map((cells, ri) => {
+    const children = cells.map((cell) => {
+      const o = {
+        children: (cell.paras && cell.paras.length ? cell.paras : [{ runs: [] }]).map(makeParagraph),
+      };
+      if (cell.fill) o.shading = { type: ShadingType.CLEAR, color: 'auto', fill: hex6(cell.fill) };
+      if (cell.colspan > 1) o.columnSpan = cell.colspan;
+      return new TableCell(o);
+    });
+    // Eksik hücreleri boşla tamamla (satırlar eşit uzunlukta olsun)
+    const have = cells.reduce((n, c) => n + (c.colspan || 1), 0);
+    for (let i = have; i < colCount; i++) children.push(new TableCell({ children: [new Paragraph('')] }));
+    return new TableRow({ children, tableHeader: ri === 0 && !!t.header });
+  });
+  return new Table({
+    rows,
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: { top: side, bottom: side, left: side, right: side, insideHorizontal: side, insideVertical: side },
+  });
 }
 
 function buildDocx(blocks) {
-  const children = blocks.map((b) => {
-    const runs = (b.runs || []).map((r) => new TextRun({
-      text: r.text || '',
-      bold: !!r.bold,
-      italics: !!r.italic,
-      underline: r.underline ? {} : undefined,
-      strike: !!r.strike,
-    }));
-    const opts = { children: runs.length ? runs : [new TextRun('')] };
-    if (b.heading === 1) opts.heading = HeadingLevel.HEADING_1;
-    else if (b.heading === 2) opts.heading = HeadingLevel.HEADING_2;
-    else if (b.heading === 3) opts.heading = HeadingLevel.HEADING_3;
-    if (b.align === 'center') opts.alignment = AlignmentType.CENTER;
-    else if (b.align === 'right') opts.alignment = AlignmentType.RIGHT;
-    else if (b.align === 'justify') opts.alignment = AlignmentType.JUSTIFIED;
-    if (b.list === 'bullet') opts.bullet = { level: 0 };
-    else if (b.list === 'number') opts.numbering = { reference: 'numaralar', level: 0 };
-    return new Paragraph(opts);
-  });
-
+  const children = blocks.map((b) => (b.table ? makeTable(b.table) : makeParagraph(b)));
   return new Document({
     numbering: {
       config: [{
@@ -106,4 +341,4 @@ async function writeWord(filePath, blocks) {
   fs.writeFileSync(filePath, buffer);
 }
 
-module.exports = { readExcel, writeExcel, readWord, writeWord, buildDocx };
+module.exports = { readExcel, writeExcel, readWord, writeWord, buildDocx, parseNumber };

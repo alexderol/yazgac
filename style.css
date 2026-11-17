@@ -1,12 +1,13 @@
 * { box-sizing: border-box; }
 html, body {
-  margin: 0; height: 100%;
+  margin: 0; height: 100%; overflow: hidden;
   font-family: "Segoe UI", Arial, sans-serif;
   font-size: 14px;
   color: #222;
   background: #e9ebee;
 }
 .hidden { display: none !important; }
+.offscreen { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
 .screen { height: 100vh; display: flex; flex-direction: column; }
 
 /* Başlangıç */
@@ -25,19 +26,30 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
   display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
   padding: 6px 8px; background: #f7f8fa; border-bottom: 1px solid #d5d8dd;
 }
+.toolbar.fmt-bar { padding-top: 2px; }
 .toolbar button, .toolbar select {
   min-width: 32px; height: 30px; padding: 0 8px;
   border: 1px solid transparent; border-radius: 5px; background: transparent;
-  cursor: pointer; font-size: 14px;
+  cursor: pointer; font-size: 14px; color: #222;
 }
 .toolbar button:hover { background: #e3e7ee; border-color: #c8ccd2; }
 .toolbar button.active { background: #d6e2ff; border-color: #5b8def; }
 .toolbar select { border-color: #c8ccd2; background: #fff; }
+.toolbar .font-select { width: 130px; }
+.toolbar .size-select { width: 64px; }
+.toolbar .zoom-label { min-width: 54px; font-size: 12px; color: #555; }
+.toolbar .light-btn { font-weight: 300; font-size: 13px; }
+.toolbar .sum-btn { font-weight: 600; }
 .sep { width: 1px; height: 22px; background: #d5d8dd; margin: 0 4px; }
 .spacer { flex: 1; }
 
+/* Renk düğmeleri: altında renk çubuğu */
+.color-btn { position: relative; padding: 0 8px 6px !important; }
+.color-btn .glyph { display: inline-block; line-height: 1; }
+.color-btn .bar { position: absolute; left: 6px; right: 6px; bottom: 3px; height: 4px; border-radius: 2px; border: 1px solid rgba(0,0,0,.15); }
+
 /* Word */
-.page-wrap { flex: 1; overflow: auto; padding: 24px 0; }
+.page-wrap { flex: 1; min-height: 0; overflow: auto; padding: 24px 0; }
 .page {
   width: 794px; min-height: 1123px; margin: 0 auto; padding: 72px 80px;
   background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.15);
@@ -49,33 +61,61 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
 .page h3 { font-size: 16px; margin: 14px 0 6px; }
 .page p { margin: 0 0 8px; }
 .page table { border-collapse: collapse; margin: 8px 0; }
-.page td, .page th { border: 1px solid #999; padding: 4px 8px; }
+.page td, .page th { border: 1px solid #999; padding: 4px 8px; min-width: 32px; vertical-align: top; }
+.page table.wtbl td { outline: none; }
+.page table.wtbl td:focus-within { box-shadow: inset 0 0 0 2px rgba(47,111,237,.45); }
 
 /* Excel */
 .formula-bar {
   display: flex; align-items: center; gap: 8px;
   padding: 4px 8px; background: #fff; border-bottom: 1px solid #d5d8dd;
 }
-#cellName { min-width: 56px; padding: 4px 6px; border: 1px solid #c8ccd2; border-radius: 4px; text-align: center; background: #f7f8fa; }
+#cellName { min-width: 56px; padding: 4px 6px; border: 1px solid #c8ccd2; border-radius: 4px; text-align: center; background: #f7f8fa; font-size: 12px; white-space: nowrap; }
 #formulaInput { flex: 1; padding: 5px 8px; border: 1px solid #c8ccd2; border-radius: 4px; font-family: Consolas, monospace; }
-.cell-info { color: #666; margin-right: 8px; font-size: 12px; }
-.grid-wrap { flex: 1; overflow: auto; background: #fff; }
-#grid { border-collapse: collapse; table-layout: fixed; }
+.cell-info { color: #666; margin-right: 8px; font-size: 12px; white-space: nowrap; }
+.grid-wrap { flex: 1; min-height: 0; overflow: auto; background: #fff; position: relative; }
+#grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+#grid.nosel, #grid.nosel td { user-select: none; }
+#grid tr { height: 26px; }
 #grid th, #grid td {
-  border: 1px solid #d5d8dd; min-width: 96px; width: 96px; height: 26px;
-  padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  font-size: 13px;
+  border-right: 1px solid #d5d8dd; border-bottom: 1px solid #d5d8dd;
+  padding: 2px 6px; white-space: nowrap; font-size: 13px; line-height: 1.3;
 }
+#grid td { overflow: hidden; text-overflow: ellipsis; outline: none; cursor: cell; font-family: Calibri, "Segoe UI", Arial, sans-serif; }
 #grid th {
   background: #f1f3f6; color: #555; font-weight: 600; text-align: center;
-  position: sticky; top: 0; z-index: 2; user-select: none;
+  position: sticky; top: 0; z-index: 2; user-select: none; overflow: visible;
 }
-#grid th.row-head { position: sticky; left: 0; width: 46px; min-width: 46px; z-index: 1; }
-#grid th.corner { left: 0; z-index: 3; }
+#grid th.col-head { cursor: pointer; }
+#grid th.row-head { position: sticky; left: 0; top: auto; z-index: 1; cursor: pointer; }
+#grid th.corner { top: 0; left: 0; z-index: 3; cursor: default; }
 #grid th.hl { background: #d6e2ff; color: #1b4fbf; }
-#grid td { outline: none; cursor: cell; }
+#grid th.moving { opacity: .45; }
 #grid td:focus { outline: 2px solid #2f6fed; outline-offset: -1px; white-space: normal; overflow: visible; }
+#grid td.rsel { box-shadow: inset 0 0 0 400px rgba(47,111,237,.16); }
+#grid td.fillprev { outline: 2px dashed #2f6fed; outline-offset: -2px; }
+#grid td.fx:not(:focus) { color: #1b4fbf; }
 #grid td.num { text-align: right; }
+
+/* Doldurma tutamacı */
+.fill-handle {
+  position: absolute; width: 9px; height: 9px; background: #2f6fed; border: 1px solid #fff;
+  cursor: crosshair; z-index: 1; box-shadow: 0 0 0 1px #2f6fed;
+}
+body.filling, body.filling * { cursor: crosshair !important; }
+
+/* Boyutlandırma tutamaçları */
+.rs-col { position: absolute; top: 0; right: 0; width: 6px; height: 100%; cursor: col-resize; }
+.rs-row { position: absolute; left: 0; bottom: 0; width: 100%; height: 6px; cursor: row-resize; }
+.rs-col:hover, .rs-row:hover { background: rgba(47,111,237,.45); }
+body.col-resizing, body.col-resizing * { cursor: col-resize !important; }
+body.row-resizing, body.row-resizing * { cursor: row-resize !important; }
+body.hdr-moving, body.hdr-moving * { cursor: grabbing !important; }
+
+/* Taşıma hedefi göstergesi */
+.drop-indicator { position: fixed; background: #2f6fed; z-index: 20; pointer-events: none; border-radius: 2px; }
+.drop-indicator.invalid { background: #c33; opacity: .5; }
+
 .sheet-tabs {
   display: flex; gap: 2px; padding: 4px 8px; background: #f1f3f6; border-top: 1px solid #d5d8dd; overflow-x: auto;
 }
@@ -84,6 +124,47 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
   border-radius: 6px 6px 0 0; cursor: pointer;
 }
 .sheet-tabs button.active { background: #fff; font-weight: 600; color: #1b4fbf; }
+
+/* Açılır menü */
+.menu {
+  position: fixed; z-index: 50; min-width: 220px; max-height: calc(100vh - 16px); overflow-y: auto; padding: 4px;
+  background: #fff; border: 1px solid #c8ccd2; border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.18); font-size: 13px; user-select: none;
+}
+.menu-item { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 12px; border-radius: 4px; cursor: pointer; }
+.menu-item:hover { background: #e8f0fe; }
+.menu-item.disabled { color: #aaa; pointer-events: none; }
+.menu-item .hint { color: #888; font-size: 11px; }
+.menu-item .menu-swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0,0,0,.2); flex: none; margin-right: -8px; }
+.menu-sep { height: 1px; background: #e3e6ea; margin: 4px 6px; }
+
+/* Renk paleti */
+.palette {
+  position: fixed; z-index: 50; width: 252px; padding: 8px;
+  background: #fff; border: 1px solid #c8ccd2; border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.18); font-size: 13px; user-select: none;
+}
+.pal-title { font-size: 12px; color: #666; margin: 0 0 6px 2px; }
+.pal-grid { display: grid; grid-template-columns: repeat(10, 22px); gap: 2px; }
+.palette .sw { width: 22px; height: 22px; border: 1px solid rgba(0,0,0,.15); border-radius: 3px; cursor: pointer; padding: 0; }
+.palette .sw:hover { outline: 2px solid #2f6fed; outline-offset: 0; }
+.palette .sw.cur { outline: 2px solid #222; outline-offset: 0; }
+.palette .pal-btn { display: block; width: 100%; margin-top: 6px; padding: 5px; border: 1px solid #c8ccd2; border-radius: 4px; background: #f7f8fa; cursor: pointer; }
+.palette .pal-btn:hover { background: #e8f0fe; }
+
+/* Diyalog */
+dialog { border: 1px solid #c8ccd2; border-radius: 8px; padding: 16px 18px; min-width: 320px; font-family: inherit; }
+dialog::backdrop { background: rgba(0,0,0,.25); }
+dialog h3 { margin: 0 0 12px; font-size: 16px; }
+dialog label { display: block; margin-bottom: 8px; }
+dialog label.check { display: flex; align-items: center; gap: 6px; }
+dialog label.check input { width: auto; }
+dialog .row { display: flex; gap: 12px; }
+dialog .row label { flex: 1; }
+dialog input, dialog select { width: 100%; padding: 6px 8px; border: 1px solid #c8ccd2; border-radius: 4px; font-size: 14px; margin-top: 2px; }
+dialog menu { display: flex; flex-direction: row-reverse; gap: 8px; margin: 14px 0 0; padding: 0; }
+dialog menu button { padding: 6px 14px; border-radius: 5px; border: 1px solid #c8ccd2; background: #fff; cursor: pointer; }
+dialog menu button.primary { background: #2f6fed; color: #fff; border-color: #2f6fed; }
 
 /* Durum */
 .status {
