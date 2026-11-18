@@ -11,6 +11,24 @@ Word (.docx) ve Excel (.xlsx / .xls / .csv) dosyalarını açıp düzenleyebilen
 
 **Masaüstü kısayolu:** `kisayol-olustur.bat` dosyasına çift tıklayın; masaüstüne simgeli bir "Yazgaç" kısayolu eklenir.
 
+## Windows'a kaydetme ve dosyaları Yazgaç ile açma
+
+Yazgaç bir kurulum programıyla yüklenmez; `node_modules` içindeki `electron.exe` ile çalışır. Bu yüzden tek başına **Yüklü uygulamalar** ya da **Birlikte aç** listelerinde görünmez. Görünmesi için bir kez `kayit-ekle.bat` dosyasına çift tıklayın (yönetici izni gerekmez, yalnızca sizin hesabınıza yazar). Betik:
+
+- `buildaslatici.cs` dosyasını Windows'ta hazır bulunan C# derleyicisiyle **`Yazgac.exe`** adlı küçük bir başlatıcıya derler (Windows'ta ad ve simge olarak "Yazgaç" görünmesi için; `electron.exe` doğrudan kaydedilse "Electron" yazardı)
+- Yazgaç'ı **Ayarlar > Uygulamalar > Yüklü uygulamalar** ve **Varsayılan uygulamalar** listelerine ekler, Başlat menüsüne kısayol koyar
+- `.docx`, `.xlsx`, `.xlsm`, `.xls`, `.csv` uzantıları için sağ tık **Birlikte aç** menüsüne "Yazgaç" seçeneğini ekler
+- Bitince Ayarlar'daki Yazgaç sayfasını açar
+
+**Varsayılan yapmak:** Windows 10/11, varsayılan uygulamanın yalnızca kullanıcı tarafından seçilmesine izin verir; betik bunu sizin yerinize yapamaz. İki yol:
+
+1. Dosyaya sağ tık > **Birlikte aç** > **Başka bir uygulama seç** > **Yazgaç** > **Her zaman**
+2. **Ayarlar > Uygulamalar > Varsayılan uygulamalar > Yazgaç** > her uzantı için Yazgaç'ı seçin
+
+Çift tıklanan dosya Yazgaç çalışıyorsa yeni bir pencerede açılır; komut satırından `Yazgac.exe belge.docx` de çalışır. Eski `.doc` biçimi desteklenmez (yalnızca `.docx`).
+
+Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Yazgaç > Kaldır). Proje klasörü silinmez.
+
 ## Özellikler
 
 **Word**
@@ -70,10 +88,12 @@ Basit bir editördür: Word'de resim, sayfa düzeni, üstbilgi/altbilgi ve iç i
 
 ## Dosyalar
 
-- `main.js` – Electron ana süreç, menü ve dosya diyalogları
+- `main.js` – Electron ana süreç, menü, dosya diyalogları, komut satırı / çift tık ile dosya açma (tek örnek, çok pencere)
 - `office.js` – Word/Excel okuma-yazma mantığı (.xlsx için `exceljs`, .xls/.csv için `xlsx`, .docx için `docx` + ham XML okuma)
 - `renderer.js` – Arayüz (Word ve Excel editörleri)
 - `index.html`, `style.css` – Arayüz yapısı ve görünümü
 - `build/` – Uygulama simgesi (icon.svg, icon.png, icon.ico) ve simge üretme betiği
 - `kisayol-olustur.bat` – Masaüstü kısayolu oluşturur
+- `kayit.ps1`, `kayit-ekle.bat`, `kayit-kaldir.bat` – Windows kaydı (Yüklü uygulamalar, Varsayılan uygulamalar, Birlikte aç) ekler / kaldırır
+- `build/baslatici.cs` – `Yazgac.exe` başlatıcısının kaynağı (kayıt sırasında derlenir; exe git'e eklenmez)
 - `ornekler/` – Test için oluşturulmuş örnek belgeler

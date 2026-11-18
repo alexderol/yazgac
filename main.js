@@ -1,11 +1,52 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { readExcel, writeExcel, readWord, writeWord } = require('./office');
 
-let win;
+const WORD_EXT = ['.docx'];
+const EXCEL_EXT = ['.xlsx', '.xls', '.csv', '.xlsm'];
+const OPENABLE_EXT = [...WORD_EXT, ...EXCEL_EXT];
 
-function createWindow() {
-  win = new BrowserWindow({
+// Tek örnek: dosyaya çift tıklanınca yeni bir süreç yerine çalışan uygulamada yeni pencere açılır.
+const tekOrnek = app.requestSingleInstanceLock();
+if (!tekOrnek) app.quit();
+
+// Komut satırındaki dosya yollarını ayıkla (electron.exe, uygulama klasörü ve --seçenekler atlanır).
+function dosyaArgumanlari(argv, cwd) {
+  const out = [];
+  for (const a of argv.slice(1)) {
+    if (!a || a.startsWith('-')) continue;
+    const p = path.resolve(cwd || process.cwd(), a);
+    if (p === __dirname || p === app.getAppPath()) continue;
+    if (!OPENABLE_EXT.includes(path.extname(p).toLowerCase())) continue;
+    try { if (fs.statSync(p).isFile()) out.push(p); } catch (_) { /* yok sayılır */ }
+  }
+  return out;
+}
+
+async function belgeOku(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  try {
+    if (WORD_EXT.includes(ext)) {
+      const doc = await readWord(filePath);
+      return { type: 'word', path: filePath, html: doc.html, xml: doc.xml, numbering: doc.numbering };
+    }
+    if (EXCEL_EXT.includes(ext)) {
+      const sheets = await readExcel(filePath);
+      return { type: 'excel', path: filePath, sheets };
+    }
+    return { error: 'Desteklenmeyen dosya türü: ' + ext };
+  } catch (e) {
+    return { error: 'Dosya açılamadı: ' + e.message };
+  }
+}
+
+function pencere(evt) {
+  return BrowserWindow.fromWebContents(evt.sender);
+}
+
+function createWindow(filePath) {
+  const win = new BrowserWindow({
     width: 1200,
     height: 800,
     title: 'Yazgaç',
@@ -17,23 +58,33 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(__dirname, 'index.html'));
-  buildMenu();
+
+  // Dosya argümanıyla açıldıysa arayüz yüklenince belgeyi gönder
+  if (filePath) {
+    win.webContents.once('did-finish-load', async () => {
+      const res = await belgeOku(filePath);
+      if (!win.isDestroyed()) win.webContents.send('open-path', res);
+    });
+  }
 
   // Kaydedilmemiş değişiklik varsa kapatmadan önce renderer'a sor
   win.on('close', (e) => {
-    if (forceClose) return;
+    if (win.forceClose) return;
     e.preventDefault();
     win.webContents.send('request-close');
   });
+  return win;
 }
 
-let forceClose = false;
-ipcMain.on('close-now', () => {
-  forceClose = true;
-  if (win) win.close();
+ipcMain.on('close-now', (evt) => {
+  const win = pencere(evt);
+  if (!win) return;
+  win.forceClose = true;
+  win.close();
 });
 
 function send(channel, ...args) {
+  const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
   if (win) win.webContents.send(channel, ...args);
 }
 
@@ -99,34 +150,20 @@ const FILTERS = {
   ],
 };
 
-ipcMain.handle('open-file', async () => {
-  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+ipcMain.handle('open-file', async (evt) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(pencere(evt), {
     properties: ['openFile'],
     filters: FILTERS.all,
   });
   if (canceled || !filePaths.length) return null;
-  const filePath = filePaths[0];
-  const ext = path.extname(filePath).toLowerCase();
-  try {
-    if (ext === '.docx') {
-      const doc = await readWord(filePath);
-      return { type: 'word', path: filePath, html: doc.html, xml: doc.xml, numbering: doc.numbering };
-    }
-    if (['.xlsx', '.xls', '.csv', '.xlsm'].includes(ext)) {
-      const sheets = await readExcel(filePath);
-      return { type: 'excel', path: filePath, sheets };
-    }
-    return { error: 'Desteklenmeyen dosya türü: ' + ext };
-  } catch (e) {
-    return { error: 'Dosya açılamadı: ' + e.message };
-  }
+  return belgeOku(filePaths[0]);
 });
 
-ipcMain.handle('save-file', async (_evt, payload) => {
+ipcMain.handle('save-file', async (evt, payload) => {
   // payload: { type, path, saveAs, blocks | sheets }
   let filePath = payload.path;
   if (!filePath || payload.saveAs) {
-    const { canceled, filePath: chosen } = await dialog.showSaveDialog(win, {
+    const { canceled, filePath: chosen } = await dialog.showSaveDialog(pencere(evt), {
       defaultPath: filePath || (payload.type === 'word' ? 'Belge.docx' : 'Tablo.xlsx'),
       filters: payload.type === 'word' ? FILTERS.word : FILTERS.excel,
     });
@@ -148,8 +185,8 @@ ipcMain.handle('save-file', async (_evt, payload) => {
   }
 });
 
-ipcMain.handle('confirm', async (_evt, message) => {
-  const { response } = await dialog.showMessageBox(win, {
+ipcMain.handle('confirm', async (evt, message) => {
+  const { response } = await dialog.showMessageBox(pencere(evt), {
     type: 'question',
     buttons: ['Kaydet', 'Kaydetme', 'İptal'],
     defaultId: 0,
@@ -159,9 +196,29 @@ ipcMain.handle('confirm', async (_evt, message) => {
   return response; // 0 kaydet, 1 kaydetme, 2 iptal
 });
 
-ipcMain.handle('set-title', (_evt, title) => {
+ipcMain.handle('set-title', (evt, title) => {
+  const win = pencere(evt);
   if (win) win.setTitle(title);
 });
 
-app.whenReady().then(createWindow);
+// ---------- Başlatma ----------
+
+function dosyalariAc(files) {
+  if (!files.length) return false;
+  files.forEach((f) => createWindow(f));
+  return true;
+}
+
+// İkinci kez başlatılırsa (ör. Gezgin'de başka bir dosyaya çift tık) dosyayı bu süreçte aç
+app.on('second-instance', (_evt, argv, cwd) => {
+  if (!dosyalariAc(dosyaArgumanlari(argv, cwd))) {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+  }
+});
+
+app.whenReady().then(() => {
+  buildMenu();
+  if (!dosyalariAc(dosyaArgumanlari(process.argv))) createWindow();
+});
 app.on('window-all-closed', () => app.quit());

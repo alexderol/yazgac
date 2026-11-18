@@ -9,8 +9,14 @@ $masaustu = [Environment]::GetFolderPath("Desktop")
 $lnk = Join-Path $masaustu "Yazgaç.lnk"
 $shell = New-Object -ComObject WScript.Shell
 $sc = $shell.CreateShortcut($lnk)
-$sc.TargetPath = $electron
-$sc.Arguments = "."
+$baslatici = Join-Path $proje "Yazgac.exe"
+if (Test-Path $baslatici) {
+  # kayit-ekle.bat ile üretilen başlatıcı varsa onu kullan (simge ve ad "Yazgaç" olur)
+  $sc.TargetPath = $baslatici
+} else {
+  $sc.TargetPath = $electron
+  $sc.Arguments = "."
+}
 $sc.WorkingDirectory = $proje
 $sc.IconLocation = (Join-Path $proje "build\icon.ico") + ",0"
 $sc.Description = "Yazgaç - Word ve Excel editörü"

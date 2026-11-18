@@ -8,6 +8,7 @@ const bridge = window.api || {
   confirm: async (msg) => (window.confirm(msg) ? 1 : 2),
   setTitle: (t) => { document.title = t; },
   onMenu: () => {},
+  onOpenPath: () => {},
   onRequestClose: () => {},
   closeNow: () => {},
 };
@@ -293,6 +294,11 @@ document.addEventListener('wheel', (e) => {
 async function openFile() {
   if (!(await confirmDiscard())) return;
   const res = await bridge.openFile();
+  showOpened(res);
+}
+
+// Ana süreçten gelen okunmuş belgeyi (diyalogdan ya da komut satırı / çift tık ile) editöre yükler
+function showOpened(res) {
   if (!res) return;
   if (res.error) { showStatus(res.error, 4000); return; }
   state.path = res.path;
@@ -3169,5 +3175,8 @@ document.addEventListener('keydown', (e) => {
 bridge.onRequestClose(async () => {
   if (await confirmDiscard()) bridge.closeNow();
 });
+
+// Dosyaya çift tıklanarak (ya da komut satırından) açılan belge
+bridge.onOpenPath((res) => showOpened(res));
 
 showScreen('start');
