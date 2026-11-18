@@ -27,6 +27,7 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
   padding: 6px 8px; background: #f7f8fa; border-bottom: 1px solid #d5d8dd;
 }
 .toolbar.fmt-bar { padding-top: 2px; }
+.toolbar button:disabled { opacity: .35; cursor: default; }
 .toolbar button, .toolbar select {
   min-width: 32px; height: 30px; padding: 0 8px;
   border: 1px solid transparent; border-radius: 5px; background: transparent;
@@ -167,6 +168,34 @@ dialog menu button { padding: 6px 14px; border-radius: 5px; border: 1px solid #c
 dialog menu button.primary { background: #2f6fed; color: #fff; border-color: #2f6fed; }
 
 /* Durum */
+/* Bul / Değiştir çubuğu */
+.find-bar {
+  position: fixed; right: 28px; top: 60px; z-index: 20;
+  background: #fff; border: 1px solid #c8ccd2; border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.18); padding: 6px 8px;
+  display: flex; flex-direction: column; gap: 4px; font-size: 13px;
+}
+.find-bar .row { display: flex; align-items: center; gap: 4px; }
+.find-bar input[type="text"] {
+  width: 230px; padding: 4px 6px; border: 1px solid #c8ccd2; border-radius: 4px; font: inherit;
+}
+.find-bar input[type="text"]:focus { outline: none; border-color: #5b8def; box-shadow: 0 0 0 2px rgba(91,141,239,.25); }
+.find-bar button {
+  border: 1px solid transparent; background: transparent; border-radius: 4px;
+  padding: 3px 7px; cursor: pointer; font: inherit; color: #333;
+}
+.find-bar button:hover { background: #eef2fa; border-color: #c8d4ec; }
+.find-bar button[aria-pressed="true"] { background: #dbe6fb; border-color: #5b8def; }
+.find-bar .count { min-width: 70px; text-align: center; color: #555; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.find-bar .count.none { color: #c0392b; }
+.find-bar .replace-row { display: none; }
+.find-bar.with-replace .replace-row { display: flex; }
+.find-bar label.check { display: flex; align-items: center; gap: 4px; color: #555; white-space: nowrap; cursor: pointer; }
+::highlight(yz-find) { background: #fff176; color: inherit; }
+::highlight(yz-find-cur) { background: #ff9800; color: #000; }
+#grid td.fhit { box-shadow: inset 0 0 0 400px rgba(255, 213, 79, .5); }
+#grid td.fcur { box-shadow: inset 0 0 0 400px rgba(255, 152, 0, .6); }
+
 .status {
   position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%);
   background: #333; color: #fff; padding: 8px 16px; border-radius: 6px;

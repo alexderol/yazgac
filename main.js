@@ -106,13 +106,18 @@ function buildMenu() {
     {
       label: 'Düzen',
       submenu: [
-        { label: 'Geri Al', role: 'undo' },
-        { label: 'Yinele', role: 'redo' },
+        { label: 'Geri Al', accelerator: 'CmdOrCtrl+Z', click: () => send('menu', 'undo') },
+        { label: 'Yinele', accelerator: 'CmdOrCtrl+Y', click: () => send('menu', 'redo') },
         { type: 'separator' },
         { label: 'Kes', role: 'cut' },
         { label: 'Kopyala', role: 'copy' },
         { label: 'Yapıştır', role: 'paste' },
         { label: 'Tümünü Seç', role: 'selectAll' },
+        { type: 'separator' },
+        { label: 'Bul...', accelerator: 'CmdOrCtrl+F', click: () => send('menu', 'find') },
+        { label: 'Değiştir...', accelerator: 'CmdOrCtrl+H', click: () => send('menu', 'replace') },
+        { label: 'Sonrakini Bul', accelerator: 'F3', click: () => send('menu', 'find-next') },
+        { label: 'Öncekini Bul', accelerator: 'Shift+F3', click: () => send('menu', 'find-prev') },
       ],
     },
     {

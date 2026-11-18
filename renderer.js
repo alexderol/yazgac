@@ -102,6 +102,7 @@ function setDirty(v) {
 }
 
 function showScreen(mode) {
+  if (find.open) closeFind(false);
   state.mode = mode;
   Object.entries(screens).forEach(([k, el]) => el.classList.toggle('hidden', k !== mode));
   updateTitle();
@@ -1128,8 +1129,83 @@ function loadSheets(sheets) {
   state.rangeEnd = null;
   state.view = { rows: MIN_ROWS, cols: MIN_COLS };
   invalidateCalc();
+  resetHistory();
   renderTabs();
   renderGrid();
+}
+
+// ===================== Excel: geri al / yinele =====================
+// Her işlemden önce sayfaların anlık görüntüsü alınır. Aynı hücrede yazmaya devam etmek,
+// bir sürükleme (genişlik/yükseklik) ya da aynı anda yapılan toplu değişiklik (yapıştır,
+// doldur, tümünü değiştir) tek adım sayılır.
+const HISTORY_MAX = 60;
+const history = { undo: [], redo: [], lastKey: null, burst: false, typing: false, restoring: false };
+
+function xlSnapshot() {
+  return { sheets: structuredClone(state.sheets), activeSheet: state.activeSheet, sel: { ...state.sel } };
+}
+
+function beginOp(key = null) {
+  if (state.mode !== 'excel' || history.restoring) return;
+  if (history.burst) { history.burstCount++; return; }
+  if (key && key === history.lastKey) return;
+  history.lastKey = key;
+  history.undo.push(xlSnapshot());
+  if (history.undo.length > HISTORY_MAX) history.undo.shift();
+  history.redo = [];
+  history.burst = true;
+  history.burstCount = 1;
+  queueMicrotask(() => {
+    history.burst = false;
+    if (history.burstCount > 1) history.lastKey = null; // toplu işlem: sonraki yazma ayrı adım olsun
+  });
+  updateUndoButtons();
+}
+
+function endOpGroup() { history.lastKey = null; }
+
+function resetHistory() {
+  history.undo = [];
+  history.redo = [];
+  history.lastKey = null;
+  updateUndoButtons();
+}
+
+function updateUndoButtons() {
+  const u = $('#xlUndo'), r = $('#xlRedo');
+  if (u) u.disabled = history.undo.length === 0;
+  if (r) r.disabled = history.redo.length === 0;
+}
+
+function xlRestore(snap) {
+  history.restoring = true;
+  state.sheets = structuredClone(snap.sheets);
+  state.activeSheet = Math.min(snap.activeSheet, state.sheets.length - 1);
+  state.range = null;
+  state.rangeEnd = null;
+  invalidateCalc();
+  setDirty(true);
+  renderTabs();
+  renderGrid();
+  selectCell(snap.sel.r, snap.sel.c);
+  history.restoring = false;
+  history.lastKey = null;
+  updateUndoButtons();
+  if (find.open) runFind(find.idx >= 0 ? find.idx : null);
+}
+
+function xlUndo() {
+  if (!history.undo.length) { showStatus('Geri alınacak işlem yok', 1000); return; }
+  const snap = history.undo.pop();
+  history.redo.push(xlSnapshot());
+  xlRestore(snap);
+}
+
+function xlRedo() {
+  if (!history.redo.length) { showStatus('Yinelenecek işlem yok', 1000); return; }
+  const snap = history.redo.pop();
+  history.undo.push(xlSnapshot());
+  xlRestore(snap);
 }
 
 function sheet() { return state.sheets[state.activeSheet]; }
@@ -1161,9 +1237,12 @@ function getCell(r, c) {
 function setCell(r, c, v) {
   const data = currentData();
   v = v === null || v === undefined ? '' : String(v);
+  const old = (data[r] && data[r][c]) || '';
+  if (old === v) return;
+  beginOp(history.typing ? `cell:${r},${c}` : null);
   while (data.length <= r) data.push([]);
   while (data[r].length <= c) data[r].push('');
-  if (data[r][c] !== v) { data[r][c] = v; setDirty(true); invalidateCalc(); }
+  data[r][c] = v; setDirty(true); invalidateCalc();
 }
 
 // --- Hücre biçimleri: sheet.fmt["r,c"] = {b,i,u,s,light,font,size,color,fill,align,border} ---
@@ -1172,6 +1251,7 @@ function fmtKey(r, c) { return `${r},${c}`; }
 function getFmt(r, c) { return sheet().fmt[fmtKey(r, c)] || null; }
 
 function setFmt(r, c, patch) {
+  beginOp();
   const sh = sheet();
   const k = fmtKey(r, c);
   const cur = { ...(sh.fmt[k] || {}) };
@@ -1183,6 +1263,7 @@ function setFmt(r, c, patch) {
 }
 
 function replaceFmt(r, c, f) {
+  beginOp();
   const sh = sheet();
   const k = fmtKey(r, c);
   if (f && Object.keys(f).length) sh.fmt[k] = { ...f }; else delete sh.fmt[k];
@@ -1228,6 +1309,7 @@ function permuteMap(map, order) {
 }
 
 function insertRows(at, n = 1) {
+  beginOp();
   const sh = sheet();
   if (at < sh.data.length) sh.data.splice(at, 0, ...Array.from({ length: n }, () => []));
   sh.rowH = shiftMap(sh.rowH, at, n);
@@ -1237,6 +1319,7 @@ function insertRows(at, n = 1) {
 }
 
 function deleteRows(at, n = 1) {
+  beginOp();
   const sh = sheet();
   if (at < sh.data.length) sh.data.splice(at, n);
   sh.rowH = shiftMap(sh.rowH, at, -n);
@@ -1245,6 +1328,7 @@ function deleteRows(at, n = 1) {
 }
 
 function insertCols(at, n = 1) {
+  beginOp();
   const sh = sheet();
   sh.data.forEach((row) => { if (row.length > at) row.splice(at, 0, ...Array.from({ length: n }, () => '')); });
   sh.colW = shiftMap(sh.colW, at, n);
@@ -1254,6 +1338,7 @@ function insertCols(at, n = 1) {
 }
 
 function deleteCols(at, n = 1) {
+  beginOp();
   const sh = sheet();
   sh.data.forEach((row) => { if (row.length > at) row.splice(at, n); });
   sh.colW = shiftMap(sh.colW, at, -n);
@@ -1262,12 +1347,14 @@ function deleteCols(at, n = 1) {
 }
 
 function clearRows(at, n) {
+  beginOp();
   const data = currentData();
   for (let r = at; r < at + n && r < data.length; r++) data[r] = [];
   setDirty(true); invalidateCalc();
 }
 
 function clearCols(at, n) {
+  beginOp();
   currentData().forEach((row) => { for (let c = at; c < at + n && c < row.length; c++) row[c] = ''; });
   setDirty(true); invalidateCalc();
 }
@@ -1275,6 +1362,7 @@ function clearCols(at, n) {
 // [from, from+count) bloğunu `to` boşluğuna taşır (to: 0..toplam). Yeni başlangıç indeksini döndürür, taşıma olmazsa -1.
 function moveCols(from, count, to) {
   if (to >= from && to <= from + count) return -1;
+  beginOp();
   const sh = sheet();
   const keys = Object.keys(sh.colW).map((k) => Number(k) + 1);
   const n = Math.max(dims().cols, from + count, to, maxFmtIndex(sh, 1) + 1, ...keys);
@@ -1299,6 +1387,7 @@ function moveCols(from, count, to) {
 
 function moveRows(from, count, to) {
   if (to >= from && to <= from + count) return -1;
+  beginOp();
   const sh = sheet();
   const keys = Object.keys(sh.rowH).map((k) => Number(k) + 1);
   const n = Math.max(dims().rows, from + count, to, maxFmtIndex(sh, 0) + 1, ...keys);
@@ -1725,6 +1814,7 @@ function renderGridOnly() {
   grid.innerHTML = '';
   grid.appendChild(frag);
   highlightSel();
+  if (find.open) excelMarkMatches();
 }
 
 // Izgara görünür alanı doldurmuyorsa (büyük pencere, küçük zoom) satır/sütun ekle
@@ -1779,6 +1869,7 @@ gridWrap.addEventListener('scroll', () => {
 });
 
 window.addEventListener('resize', () => { ensureFilled(); positionFillHandle(); });
+document.addEventListener('mouseup', endOpGroup);
 
 function renderTabs() {
   sheetTabs.innerHTML = '';
@@ -1795,6 +1886,7 @@ function renderTabs() {
       renderTabs();
       renderGrid();
       refreshXlToolbar();
+      if (find.open) runFind(null);
     });
     sheetTabs.appendChild(b);
   });
@@ -1917,6 +2009,7 @@ function selectCell(r, c, focus = true, keepRange = false) {
   if (!keepRange) { state.range = null; state.rangeEnd = null; }
   if (old.r !== r || old.c !== c) {
     editing = false;
+    endOpGroup();
     const otd = cellEl(old.r, old.c);
     if (otd && otd !== document.activeElement) renderCellContent(otd, old.r, old.c);
   }
@@ -2014,7 +2107,8 @@ function commitCell(td) {
   const r = Number(td.dataset.r), c = Number(td.dataset.c);
   const v = td.textContent.replace(/\n/g, '');
   if (td.textContent !== v) td.textContent = v;
-  setCell(r, c, v);
+  history.typing = true;
+  try { setCell(r, c, v); } finally { history.typing = false; }
   editing = true;
   if (state.sel.r === r && state.sel.c === c) formulaInput.value = v;
 }
@@ -2459,6 +2553,7 @@ grid.addEventListener('focusin', (e) => {
 });
 
 grid.addEventListener('focusout', (e) => {
+  endOpGroup();
   const td = e.target.closest('td');
   if (!td) return;
   const r = Number(td.dataset.r), c = Number(td.dataset.c);
@@ -2646,6 +2741,7 @@ document.addEventListener('mouseup', () => {
 function setColWidth(c, w) {
   w = Math.max(MIN_COL_W, Math.min(MAX_COL_W, Math.round(w)));
   const sh = sheet();
+  if ((sh.colW[c] || DEF_COL_W) !== w) beginOp(`colw:${c}`);
   if (w === DEF_COL_W) delete sh.colW[c]; else sh.colW[c] = w;
   const th = colHead(c);
   if (th) th.style.width = `${w}px`;
@@ -2658,6 +2754,7 @@ function setColWidth(c, w) {
 function setRowHeight(r, h) {
   h = Math.max(MIN_ROW_H, Math.min(MAX_ROW_H, Math.round(h)));
   const sh = sheet();
+  if ((sh.rowH[r] || DEF_ROW_H) !== h) beginOp(`rowh:${r}`);
   if (h === DEF_ROW_H) delete sh.rowH[r]; else sh.rowH[r] = h;
   const tb = grid.tBodies[0];
   const tr = tb && tb.rows[r];
@@ -2821,7 +2918,8 @@ function startHeaderDrag(kind, idx, e) {
 // Formül çubuğu
 formulaInput.addEventListener('input', () => {
   const { r, c } = state.sel;
-  setCell(r, c, formulaInput.value);
+  history.typing = true;
+  try { setCell(r, c, formulaInput.value); } finally { history.typing = false; }
   const td = cellEl(r, c);
   if (td) { td.textContent = formulaInput.value; applyCellStyle(td, getFmt(r, c), isNumeric(formulaInput.value)); }
 });
@@ -3045,6 +3143,7 @@ function openToolbarMenu(kind, btn) {
 async function excelAction(action) {
   switch (action) {
     case 'add-sheet': {
+      beginOp();
       let n = state.sheets.length + 1;
       while (state.sheets.some((s) => s.name === `Sayfa${n}`)) n++;
       state.sheets.push({ name: `Sayfa${n}`, data: [], colW: {}, rowH: {}, fmt: {} });
@@ -3057,12 +3156,13 @@ async function excelAction(action) {
     }
     case 'rename-sheet': {
       const name = await askText('Sayfa adı:', state.sheets[state.activeSheet].name);
-      if (name && name.trim()) { state.sheets[state.activeSheet].name = name.trim().slice(0, 31); setDirty(true); renderTabs(); }
+      if (name && name.trim()) { beginOp(); state.sheets[state.activeSheet].name = name.trim().slice(0, 31); setDirty(true); renderTabs(); }
       break;
     }
     case 'del-sheet':
       if (state.sheets.length <= 1) { showStatus('Son sayfa silinemez'); break; }
       if (!window.confirm(`"${state.sheets[state.activeSheet].name}" sayfası silinsin mi?`)) break;
+      beginOp();
       state.sheets.splice(state.activeSheet, 1);
       state.activeSheet = Math.max(0, state.activeSheet - 1);
       state.sel = { r: 0, c: 0 };
@@ -3072,6 +3172,12 @@ async function excelAction(action) {
       break;
     case 'clear-fmt':
       clearFmtSel();
+      break;
+    case 'undo':
+      xlUndo();
+      break;
+    case 'redo':
+      xlRedo();
       break;
     default:
       break;
@@ -3154,17 +3260,43 @@ function handleAction(action) {
     case 'zoom-out': return zoomStep(-1);
     case 'zoom-reset': return setZoom(1);
     case 'insert-table': return state.mode === 'word' ? insertWordTable() : undefined;
+    case 'undo': return doUndo();
+    case 'redo': return doRedo();
+    case 'find': return openFind(false);
+    case 'replace': return openFind(true);
+    case 'find-next': return stepFind(1);
+    case 'find-prev': return stepFind(-1);
     default: return undefined;
   }
 }
 
 bridge.onMenu(handleAction);
 
+// Metin kutularında (formül çubuğu, arama) tarayıcının kendi geri alması çalışsın
+function inTextInput() {
+  const el = document.activeElement;
+  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+}
+function doUndo() {
+  if (state.mode === 'excel' && !inTextInput()) xlUndo(); else document.execCommand('undo');
+}
+function doRedo() {
+  if (state.mode === 'excel' && !inTextInput()) xlRedo(); else document.execCommand('redo');
+}
+
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (!menuEl.classList.contains('hidden') || !paletteEl.classList.contains('hidden'))) { hidePopups(); return; }
+  if (e.key === 'F3') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); return; }
   if (!(e.ctrlKey || e.metaKey)) return;
   const k = e.key.toLowerCase();
-  if (k === 's') { e.preventDefault(); save(e.shiftKey); }
+  if (state.mode === 'excel' && !inTextInput() && !e.altKey && (k === 'z' || k === 'y')) {
+    e.preventDefault();
+    if (k === 'y' || e.shiftKey) xlRedo(); else xlUndo();
+    return;
+  }
+  if (k === 'f') { e.preventDefault(); openFind(false); }
+  else if (k === 'h') { e.preventDefault(); openFind(true); }
+  else if (k === 's') { e.preventDefault(); save(e.shiftKey); }
   else if (k === 'o') { e.preventDefault(); openFile(); }
   else if (k === 'n') { e.preventDefault(); if (e.shiftKey) newExcel(); else newWord(); }
   else if (k === '=' || k === '+') { e.preventDefault(); zoomStep(1); }
@@ -3178,5 +3310,360 @@ bridge.onRequestClose(async () => {
 
 // Dosyaya çift tıklanarak (ya da komut satırından) açılan belge
 bridge.onOpenPath((res) => showOpened(res));
+
+// ===================== Bul / Değiştir (Ctrl+F, Ctrl+H, F3) =====================
+
+const findBar = $('#findBar');
+const findInput = $('#findInput');
+const replaceInput = $('#replaceInput');
+const findCountEl = $('#findCount');
+const findCaseBtn = $('#findCase');
+const findAllSheets = $('#findAllSheets');
+
+const find = {
+  open: false,
+  matches: [],      // word: Range[] · excel: [{s, r, c}]
+  idx: -1,
+  caseSensitive: false,
+  wordAnchor: null, // bar açıldığında Word'deki imleç konumu (en yakın eşleşme için)
+};
+
+// CSS Custom Highlight API: Word'de DOM'u değiştirmeden eşleşmeleri boyar
+const HL_OK = typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight !== 'undefined';
+const hlAll = HL_OK ? new Highlight() : null;
+const hlCur = HL_OK ? new Highlight() : null;
+if (HL_OK) { CSS.highlights.set('yz-find', hlAll); CSS.highlights.set('yz-find-cur', hlCur); }
+
+// Uzunluğu koruyan küçük harfe çevirme; indeksler bozulmaz. Harf duyarsız modda
+// I/ı/İ/i hepsi "i" sayılır ki "istanbul" araması Istanbul, İSTANBUL ve ıstanbul'u da bulsun.
+function foldCase(s) {
+  if (find.caseSensitive) return s;
+  return Array.from(s, (ch) => {
+    const l = ch.toLocaleLowerCase('tr');
+    if (l === 'ı') return 'i';
+    return l.length === ch.length ? l : ch;
+  }).join('');
+}
+
+function replaceInString(raw, q, rep, all) {
+  const hay = foldCase(raw), needle = foldCase(q);
+  let out = '', i = 0, pos;
+  while (needle && (pos = hay.indexOf(needle, i)) !== -1) {
+    out += raw.slice(i, pos) + rep;
+    i = pos + needle.length;
+    if (!all) break;
+  }
+  return out + raw.slice(i);
+}
+
+function findArea() { return state.mode === 'word' ? $('#word .page-wrap') : gridWrap; }
+
+function positionFindBar() {
+  if (!find.open) return;
+  const top = findArea().getBoundingClientRect().top + 8;
+  findBar.style.top = `${Math.round(top)}px`;
+}
+
+function clearFindMarks() {
+  if (HL_OK) { hlAll.clear(); hlCur.clear(); }
+  grid.querySelectorAll('td.fhit, td.fcur').forEach((td) => td.classList.remove('fhit', 'fcur'));
+}
+
+function updateFindCount() {
+  const n = find.matches.length;
+  findCountEl.classList.toggle('none', !!findInput.value && n === 0);
+  findCountEl.textContent = !findInput.value ? '' : n === 0 ? 'Sonuç yok' : `${find.idx + 1} / ${n}`;
+}
+
+// ---------- Word ----------
+
+function wordTextNodes() {
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let n;
+  while ((n = walker.nextNode())) nodes.push(n);
+  return nodes;
+}
+
+function wordFind(q) {
+  const nodes = wordTextNodes();
+  const starts = [];
+  let text = '';
+  nodes.forEach((n) => { starts.push(text.length); text += n.nodeValue; });
+  const hay = foldCase(text), needle = foldCase(q);
+  const matches = [];
+  // En büyük k: starts[k] <= pos (başlangıç) ya da starts[k] < pos (bitiş)
+  const locate = (pos, isEnd) => {
+    let lo = 0, hi = nodes.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] < pos || (!isEnd && starts[mid] === pos)) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  };
+  let i = 0;
+  while (nodes.length && (i = hay.indexOf(needle, i)) !== -1 && matches.length < 5000) {
+    const from = i, to = i + needle.length;
+    const a = locate(from, false), b = locate(to, true);
+    const range = document.createRange();
+    range.setStart(nodes[a], from - starts[a]);
+    range.setEnd(nodes[b], to - starts[b]);
+    matches.push(range);
+    i = to;
+  }
+  return matches;
+}
+
+function wordNearestIdx() {
+  const anchor = find.wordAnchor;
+  if (!anchor) return 0;
+  const k = find.matches.findIndex((r) => r.compareBoundaryPoints(Range.START_TO_START, anchor) >= 0);
+  return k === -1 ? 0 : k;
+}
+
+function wordShowMatch(range) {
+  if (HL_OK) {
+    hlAll.clear();
+    find.matches.forEach((r) => hlAll.add(r));
+    hlCur.clear();
+    hlCur.add(range);
+  }
+  const rect = range.getBoundingClientRect();
+  const wrap = findArea();
+  const wr = wrap.getBoundingClientRect();
+  if (rect.top < wr.top + 40 || rect.bottom > wr.bottom - 20) {
+    wrap.scrollTop += rect.top - wr.top - wr.height / 2;
+  }
+}
+
+// Eşleşmeyi seçip execCommand ile değiştir: geri al (Ctrl+Z) çalışır, biçim korunur
+function wordReplaceRange(range, text) {
+  editor.focus({ preventScroll: true });
+  const s = window.getSelection();
+  s.removeAllRanges();
+  s.addRange(range);
+  document.execCommand('insertText', false, text);
+}
+
+// ---------- Excel ----------
+
+function excelFind(q) {
+  const needle = foldCase(q);
+  const sheets = findAllSheets.checked ? state.sheets.map((_, i) => i) : [state.activeSheet];
+  const matches = [];
+  for (const si of sheets) {
+    const data = state.sheets[si].data;
+    for (let r = 0; r < data.length; r++) {
+      const row = data[r];
+      for (let c = 0; c < row.length; c++) {
+        const raw = row[c];
+        if (raw === '' || raw === null || raw === undefined) continue;
+        let hit = foldCase(String(raw)).includes(needle);
+        if (!hit && si === state.activeSheet && isFormula(raw)) {
+          // formül sonucu da aransın
+          try { hit = foldCase(formatValue(calcValue(r, c))).includes(needle); } catch (_) { hit = false; }
+        }
+        if (hit) matches.push({ s: si, r, c });
+        if (matches.length >= 20000) return matches;
+      }
+    }
+  }
+  return matches;
+}
+
+function excelNearestIdx() {
+  const { r, c } = state.sel;
+  const k = find.matches.findIndex((m) => m.s === state.activeSheet && (m.r > r || (m.r === r && m.c >= c)));
+  return k === -1 ? 0 : k;
+}
+
+function switchSheet(i) {
+  if (i === state.activeSheet) return;
+  state.activeSheet = i;
+  state.sel = { r: 0, c: 0 };
+  state.range = null;
+  state.rangeEnd = null;
+  invalidateCalc();
+  renderTabs();
+  renderGrid();
+  refreshXlToolbar();
+}
+
+function excelMarkMatches() {
+  grid.querySelectorAll('td.fhit, td.fcur').forEach((td) => td.classList.remove('fhit', 'fcur'));
+  if (!find.open) return;
+  find.matches.forEach((m, i) => {
+    if (m.s !== state.activeSheet) return;
+    const td = cellEl(m.r, m.c);
+    if (td) td.classList.add(i === find.idx ? 'fcur' : 'fhit');
+  });
+}
+
+function excelShowMatch(m) {
+  switchSheet(m.s);
+  selectCell(m.r, m.c, false);
+  scrollCellIntoView(cellEl(m.r, m.c));
+  excelMarkMatches();
+}
+
+function excelSetCell(si, r, c, v) {
+  if (si === state.activeSheet) { setCell(r, c, v); refreshCell(r, c); return; }
+  beginOp();
+  const data = state.sheets[si].data;
+  while (data.length <= r) data.push([]);
+  while (data[r].length <= c) data[r].push('');
+  if (data[r][c] !== v) { data[r][c] = v; setDirty(true); }
+}
+
+// ---------- Ortak ----------
+
+function showMatch(idx) {
+  if (!find.matches.length) { find.idx = -1; clearFindMarks(); updateFindCount(); return; }
+  find.idx = ((idx % find.matches.length) + find.matches.length) % find.matches.length;
+  const m = find.matches[find.idx];
+  if (state.mode === 'word') wordShowMatch(m); else excelShowMatch(m);
+  updateFindCount();
+}
+
+// prefer: null => imlece / etkin hücreye en yakın eşleşme, sayı => o indeks
+function runFind(prefer = null) {
+  if (!find.open) return;
+  clearFindMarks();
+  find.matches = [];
+  find.idx = -1;
+  const q = findInput.value;
+  if (!q) { updateFindCount(); return; }
+  find.matches = state.mode === 'word' ? wordFind(q) : excelFind(q);
+  if (!find.matches.length) { updateFindCount(); return; }
+  let idx;
+  if (prefer === null) idx = state.mode === 'word' ? wordNearestIdx() : excelNearestIdx();
+  else idx = Math.min(prefer, find.matches.length - 1);
+  showMatch(idx);
+}
+
+function stepFind(dir) {
+  if (!find.open) { openFind(false); return; }
+  if (!find.matches.length) { runFind(null); return; }
+  showMatch(find.idx + dir);
+}
+
+function openFind(withReplace) {
+  if (state.mode === 'start') return;
+  if (find.open && withReplace === findBar.classList.contains('with-replace')) { findInput.focus(); findInput.select(); return; }
+  findBar.classList.toggle('with-replace', withReplace);
+  $('#findSheetsLabel').classList.toggle('hidden', state.mode !== 'excel');
+  if (!find.open) {
+    // Seçili metni arama kutusuna al
+    let selText = '';
+    if (state.mode === 'word') {
+      const s = window.getSelection();
+      if (s.rangeCount && editor.contains(s.anchorNode)) {
+        find.wordAnchor = s.getRangeAt(0).cloneRange();
+        selText = String(s).trim();
+      } else find.wordAnchor = null;
+    } else if (!isMulti()) {
+      selText = String(getCell(state.sel.r, state.sel.c)).trim();
+    }
+    if (selText && selText.length <= 200 && !selText.includes('\n')) findInput.value = selText;
+  }
+  find.open = true;
+  findBar.classList.remove('hidden');
+  positionFindBar();
+  if (withReplace && findInput.value) replaceInput.focus(); else findInput.focus();
+  (withReplace && findInput.value ? replaceInput : findInput).select();
+  runFind(find.idx >= 0 ? find.idx : null);
+}
+
+// focusBack: kapatınca odağı belgeye ver ve geçerli eşleşmeyi seç
+function closeFind(focusBack = true) {
+  if (!find.open) return;
+  const cur = find.matches[find.idx];
+  find.open = false;
+  findBar.classList.add('hidden');
+  clearFindMarks();
+  find.matches = [];
+  find.idx = -1;
+  if (!focusBack) return;
+  if (state.mode === 'word') {
+    editor.focus({ preventScroll: true });
+    if (cur) { const s = window.getSelection(); s.removeAllRanges(); s.addRange(cur); }
+  } else if (state.mode === 'excel') {
+    selectCell(state.sel.r, state.sel.c, true, true);
+  }
+}
+
+function replaceCurrent() {
+  if (!find.matches.length || find.idx < 0) { runFind(null); return; }
+  const rep = replaceInput.value;
+  const m = find.matches[find.idx];
+  if (state.mode === 'word') {
+    wordReplaceRange(m, rep);
+    findInput.focus();
+    runFind(find.idx);
+  } else {
+    const raw = String(state.sheets[m.s].data[m.r][m.c]);
+    const nv = replaceInString(raw, findInput.value, rep, true);
+    if (nv === raw) { showMatch(find.idx + 1); return; } // yalnızca formül sonucu eşleşti: değiştirilemez, geç
+    excelSetCell(m.s, m.r, m.c, nv);
+    runFind(find.idx);
+  }
+}
+
+function replaceAll() {
+  if (!find.matches.length) { runFind(null); return; }
+  const rep = replaceInput.value;
+  const q = findInput.value;
+  let n = 0;
+  if (state.mode === 'word') {
+    // Sondan başa: öncekilerin konumu değişmesin
+    for (let i = find.matches.length - 1; i >= 0; i--) { wordReplaceRange(find.matches[i], rep); n++; }
+    findInput.focus();
+  } else {
+    for (const m of find.matches) {
+      const raw = String(state.sheets[m.s].data[m.r][m.c]);
+      const nv = replaceInString(raw, q, rep, true);
+      if (nv !== raw) { excelSetCell(m.s, m.r, m.c, nv); n++; }
+    }
+    if (calcDirty) recalcAll();
+  }
+  runFind(0);
+  showStatus(`${n} ${state.mode === 'word' ? 'eşleşme' : 'hücre'} değiştirildi`);
+}
+
+// --- olaylar ---
+findBar.querySelectorAll('button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+findInput.addEventListener('input', () => runFind(null));
+findAllSheets.addEventListener('change', () => runFind(null));
+findCaseBtn.addEventListener('click', () => {
+  find.caseSensitive = !find.caseSensitive;
+  findCaseBtn.setAttribute('aria-pressed', String(find.caseSensitive));
+  runFind(find.idx >= 0 ? find.idx : null);
+});
+$('#findPrev').addEventListener('click', () => stepFind(-1));
+$('#findNext').addEventListener('click', () => stepFind(1));
+$('#findToggleReplace').addEventListener('click', () => openFind(!findBar.classList.contains('with-replace')));
+$('#findClose').addEventListener('click', () => closeFind(true));
+$('#replaceOne').addEventListener('click', replaceCurrent);
+$('#replaceAll').addEventListener('click', replaceAll);
+
+findBar.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(true); return; }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (e.target === replaceInput) replaceCurrent();
+    else stepFind(e.shiftKey ? -1 : 1);
+  }
+});
+
+// Belge değişince eşleşmeleri yenile (kısa gecikmeyle)
+let findRefreshT = null;
+function scheduleFindRefresh() {
+  if (!find.open) return;
+  clearTimeout(findRefreshT);
+  findRefreshT = setTimeout(() => { if (find.open && !findBar.contains(document.activeElement)) runFind(find.idx >= 0 ? find.idx : null); }, 250);
+}
+editor.addEventListener('input', scheduleFindRefresh);
+grid.addEventListener('input', scheduleFindRefresh);
+window.addEventListener('resize', positionFindBar);
 
 showScreen('start');

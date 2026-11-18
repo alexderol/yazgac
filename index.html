@@ -15,7 +15,7 @@
       <button data-action="new-word" class="big">📝 Yeni Word Belgesi</button>
       <button data-action="new-excel" class="big">📊 Yeni Excel Tablosu</button>
     </div>
-    <p class="hint">Kısayollar: Ctrl+O aç · Ctrl+S kaydet · Ctrl+N yeni Word · Ctrl+Shift+N yeni Excel · Ctrl+tekerlek yakınlaştır</p>
+    <p class="hint">Kısayollar: Ctrl+O aç · Ctrl+S kaydet · Ctrl+N yeni Word · Ctrl+Shift+N yeni Excel · Ctrl+F bul · Ctrl+tekerlek yakınlaştır</p>
   </section>
 
   <!-- Word editörü -->
@@ -77,6 +77,9 @@
       <button data-xl-menu="row" title="Satır ekle / sil / taşı / yükseklik">Satır ▾</button>
       <button data-xl-menu="col" title="Sütun ekle / sil / taşı / genişlik">Sütun ▾</button>
       <span class="sep"></span>
+      <button data-xl="undo" id="xlUndo" title="Geri al (Ctrl+Z)" disabled>↶</button>
+      <button data-xl="redo" id="xlRedo" title="Yinele (Ctrl+Y)" disabled>↷</button>
+      <span class="sep"></span>
       <button data-xl="add-sheet" title="Yeni sayfa">+ Sayfa</button>
       <button data-xl="rename-sheet" title="Sayfayı yeniden adlandır">✏ Sayfa</button>
       <button data-xl="del-sheet" title="Sayfayı sil">− Sayfa</button>
@@ -119,6 +122,25 @@
     </div>
     <div id="sheetTabs" class="sheet-tabs"></div>
   </section>
+
+  <!-- Bul / Değiştir çubuğu -->
+  <div id="findBar" class="find-bar hidden">
+    <div class="row">
+      <input id="findInput" type="text" placeholder="Bul (Ctrl+F)" autocomplete="off" spellcheck="false">
+      <span id="findCount" class="count"></span>
+      <button id="findPrev" title="Önceki (Shift+Enter / Shift+F3)">▲</button>
+      <button id="findNext" title="Sonraki (Enter / F3)">▼</button>
+      <button id="findCase" title="Büyük/küçük harfe duyarlı" aria-pressed="false">Aa</button>
+      <label class="check" id="findSheetsLabel" title="Yalnızca bu sayfa yerine tüm sayfalarda ara"><input id="findAllSheets" type="checkbox"> Tüm sayfalar</label>
+      <button id="findToggleReplace" title="Değiştir satırını göster / gizle (Ctrl+H)">⇄</button>
+      <button id="findClose" title="Kapat (Esc)">✕</button>
+    </div>
+    <div class="row replace-row">
+      <input id="replaceInput" type="text" placeholder="Şununla değiştir" autocomplete="off" spellcheck="false">
+      <button id="replaceOne" title="Geçerli eşleşmeyi değiştir (Enter)">Değiştir</button>
+      <button id="replaceAll" title="Tüm eşleşmeleri değiştir">Tümünü değiştir</button>
+    </div>
+  </div>
 
   <!-- Açılır / bağlam menüsü -->
   <div id="menu" class="menu hidden"></div>

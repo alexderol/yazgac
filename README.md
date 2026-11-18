@@ -60,8 +60,10 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 - Birden fazla sayfa: ekle, yeniden adlandır, sil
 - Enter / Tab / ok tuşlarıyla hücreler arasında gezinme
 - Excel'den kopyalanan çok hücreli veriyi yapıştırma
+- **Geri al / yinele:** araç çubuğundaki ↶ ↷ düğmeleri, Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) ya da Düzen menüsü; hücre yazma, silme, yapıştırma, doldurma, biçim, satır/sütun ekleme-silme-taşıma, genişlik/yükseklik, sayfa ekleme/silme/adlandırma ve bul-değiştir dahil son 60 işlem geri alınır (aynı hücrede yazmaya devam etmek tek adımdır)
 
 **Her iki editör**
+- **Bul / Değiştir:** Ctrl+F arama çubuğunu açar (seçili metin ya da etkin hücre otomatik yazılır); yazarken eşleşmeler sarı, geçerli olan turuncu vurgulanır, sayaç "3 / 12" gösterir. Enter / F3 sonraki, Shift+Enter / Shift+F3 önceki, **Aa** büyük-küçük harf duyarlılığı (Türkçe İ/ı doğru işlenir), Esc kapatır ve bulunan yere gider. Ctrl+H değiştir satırını açar: **Değiştir** geçerli eşleşmeyi, **Tümünü değiştir** hepsini değiştirir (Word'de Ctrl+Z ile geri alınır). Excel'de hücre değerleri ve formül sonuçlarında arar; **Tüm sayfalar** kutusuyla diğer sayfalara da bakar
 - Yakınlaştırma: araç çubuğundaki − / % / + düğmeleri, Ctrl+fare tekerleği, Ctrl++ / Ctrl+− / Ctrl+0
 
 ## Kısayollar
@@ -74,6 +76,9 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 | Ctrl+N | Yeni Word belgesi |
 | Ctrl+Shift+N | Yeni Excel tablosu |
 | Ctrl+B / I / U | Kalın / İtalik / Altı çizili |
+| Ctrl+F / Ctrl+H | Bul / Bul ve değiştir |
+| F3 / Shift+F3 | Sonraki / önceki eşleşme |
+| Ctrl+Z / Ctrl+Y | Geri al / yinele (araç çubuğunda ↶ ↷) |
 | Ctrl+D / Ctrl+R | Aşağı / sağa doldur (Excel) |
 | Alt+= | Otomatik toplam (Excel) |
 | F2 / çift tık | Formül hücresini düzenle (Excel) |
