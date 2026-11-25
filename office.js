@@ -8,6 +8,8 @@ const {
   Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType,
 } = require('docx');
 
+const veri = require('./veri-baglanti'); // SQL Server bağlantıları / sorgu tabloları
+
 let JSZip = null;
 try { JSZip = require('jszip'); } catch { /* yoksa mammoth ile devam */ }
 
@@ -90,8 +92,21 @@ function cellFormat(cell) {
 
 async function readXlsx(filePath) {
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(filePath);
-  const sheets = [];
+  let sheets = [];
+  try {
+    await wb.xlsx.readFile(filePath);
+  } catch (e) {
+    // ExcelJS bazı dış veri / tablo yapılarında takılabiliyor; veriyi SheetJS ile oku (biçimler okunmaz)
+    console.warn('ExcelJS okuyamadı, SheetJS ile deneniyor:', e.message);
+    sheets = readLegacy(filePath);
+    let connections = [];
+    try {
+      const q = await veri.readWorkbookQueries(filePath, sheets.map((s) => s.name));
+      connections = q.connections;
+      sheets.forEach((s) => { if (q.queriesBySheet[s.name]) s.queries = q.queriesBySheet[s.name]; });
+    } catch (err) { console.warn('Bağlantı bilgileri okunamadı:', err.message); }
+    return { sheets, connections };
+  }
   wb.eachSheet((ws) => {
     const data = [];
     const fmt = {};
@@ -115,9 +130,18 @@ async function readXlsx(filePath) {
     ws.eachRow({ includeEmpty: true }, (row, rn) => {
       if (row.height && !row.hidden) rowHeights[rn - 1] = Math.round(row.height * 96 / 72);
     });
-    sheets.push({ name: ws.name, data, colWidths, rowHeights, fmt });
+    sheets.push({ name: ws.name, data, colWidths, rowHeights, fmt, queries: [] });
   });
-  return sheets;
+  // Dış veri bağlantıları (SQL Server) ve sayfalardaki sorgu tabloları
+  let connections = [];
+  try {
+    const q = await veri.readWorkbookQueries(filePath, sheets.map((s) => s.name));
+    connections = q.connections;
+    sheets.forEach((s) => { if (q.queriesBySheet[s.name]) s.queries = q.queriesBySheet[s.name]; });
+  } catch (e) {
+    console.warn('Bağlantı bilgileri okunamadı:', e.message);
+  }
+  return { sheets, connections };
 }
 
 // .xls / .csv: SheetJS (biçim yok)
@@ -156,24 +180,64 @@ function readLegacy(filePath) {
       const pt = row.hpt != null ? row.hpt : row.hpx;
       if (pt) rowHeights[i] = Math.round(pt * 96 / 72);
     });
-    return { name, data, colWidths, rowHeights, fmt: {} };
+    return { name, data, colWidths, rowHeights, fmt: {}, queries: [] };
   });
 }
 
+// => { sheets, connections }
 async function readExcel(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.xlsx' || ext === '.xlsm') return readXlsx(filePath);
-  return readLegacy(filePath);
+  return { sheets: readLegacy(filePath), connections: [] };
 }
 
 // ---------- Excel yazma ----------
 
-async function writeXlsx(filePath, sheets) {
+// Sorgu tablolarını Excel "tablo" (ListObject) olarak ekler; kaydetmeden sonra veri-baglanti.injectQueries
+// bu tablolara bağlantı kimliğini ve queryTable parçasını ekler. Dönüş: sayfa adı => [{ tableName, query, columns }]
+function addQueryTables(ws, sheet, connections, takenNames, tableMap) {
+  const entries = [];
+  (sheet.queries || []).forEach((q) => {
+    if (!q || !q.ref) return;
+    const conn = connections.find((c) => c.id === q.connectionId);
+    if (!conn) return;
+    const { r1, c1, c2 } = q.ref;
+    let r2 = Math.max(q.ref.r2, r1 + (q.headers ? 1 : 0)); // en az bir veri satırı
+    const width = c2 - c1 + 1;
+    const headerVals = [];
+    for (let c = c1; c <= c2; c++) headerVals.push(q.headers ? (sheet.data[r1] || [])[c] : '');
+    const columns = veri.uniqueColumnNames(headerVals);
+    if (q.headers) {
+      while (sheet.data.length <= r1) sheet.data.push([]);
+      columns.forEach((name, i) => { while (sheet.data[r1].length < c1 + i) sheet.data[r1].push(''); sheet.data[r1][c1 + i] = name; });
+    }
+    const rows = [];
+    for (let r = r1 + (q.headers ? 1 : 0); r <= r2; r++) rows.push(Array.from({ length: width }, () => null));
+    const tableName = veri.safeTableName(q.tableName || q.name, takenNames);
+    try {
+      ws.addTable({
+        name: tableName, ref: `${veri.colName(c1)}${r1 + 1}`, headerRow: !!q.headers, totalsRow: false,
+        style: { theme: q.kind === 'range' ? null : 'TableStyleMedium2', showRowStripes: q.kind !== 'range' },
+        columns: columns.map((name) => ({ name, filterButton: !!q.headers })),
+        rows,
+      });
+      entries.push({ tableName, query: q, columns });
+    } catch (e) {
+      console.warn(`Sorgu tablosu yazılamadı (${q.name}):`, e.message);
+    }
+  });
+  if (entries.length) tableMap[ws.name] = entries;
+}
+
+async function writeXlsx(filePath, sheets, connections = []) {
   const wb = new ExcelJS.Workbook();
   wb.calcProperties.fullCalcOnLoad = true; // Excel açılışta formülleri yeniden hesaplasın
+  const tableMap = {};
+  const takenNames = new Set();
   sheets.forEach((sheet) => {
     const safeName = (sheet.name || 'Sayfa').slice(0, 31).replace(/[\\/?*[\]:]/g, '_');
     const ws = wb.addWorksheet(safeName);
+    if (connections.length) addQueryTables(ws, sheet, connections, takenNames, tableMap);
     sheet.data.forEach((row, r) => row.forEach((v, c) => {
       if (v === '' || v === null || v === undefined) return;
       const s = String(v);
@@ -210,6 +274,7 @@ async function writeXlsx(filePath, sheets) {
     Object.entries(sheet.rowHeights || {}).forEach(([i, px]) => { if (px > 0) ws.getRow(Number(i) + 1).height = Math.round((px * 72 / 96) * 100) / 100; });
   });
   await wb.xlsx.writeFile(filePath);
+  if (connections.length) await veri.injectQueries(filePath, connections, tableMap);
 }
 
 function writeLegacy(filePath, sheets, bookType) {
@@ -236,11 +301,11 @@ function writeLegacy(filePath, sheets, bookType) {
   XLSX.writeFile(wb, filePath, { bookType });
 }
 
-async function writeExcel(filePath, sheets) {
+async function writeExcel(filePath, sheets, connections = []) {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.csv') return writeLegacy(filePath, sheets, 'csv');
   if (ext === '.xls') return writeLegacy(filePath, sheets, 'biff8');
-  return writeXlsx(filePath, sheets);
+  return writeXlsx(filePath, sheets, connections);
 }
 
 // ---------- Word okuma / yazma ----------

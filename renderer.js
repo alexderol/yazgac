@@ -6,6 +6,10 @@ const bridge = window.api || {
   openFile: async () => null,
   saveFile: async () => null,
   confirm: async (msg) => (window.confirm(msg) ? 1 : 2),
+  message: async (o) => (window.confirm(o.message) ? 0 : 1),
+  sqlRun: async () => ({ error: 'SQL Server erişimi yalnızca masaüstü uygulamada çalışır' }),
+  sqlTest: async () => ({ error: 'SQL Server erişimi yalnızca masaüstü uygulamada çalışır' }),
+  sqlTables: async () => ({ error: 'SQL Server erişimi yalnızca masaüstü uygulamada çalışır' }),
   setTitle: (t) => { document.title = t; },
   onMenu: () => {},
   onOpenPath: () => {},
@@ -49,7 +53,8 @@ const state = {
   mode: 'start',       // 'start' | 'word' | 'excel'
   path: null,
   dirty: false,
-  sheets: [],          // excel: [{name, data, colW, rowH, fmt}]
+  sheets: [],          // excel: [{name, data, colW, rowH, fmt, queries}]
+  connections: [],     // excel: SQL Server bağlantıları (sorgular sayfalarda)
   activeSheet: 0,
   sel: { r: 0, c: 0 }, // etkin hücre (çoklu seçimin çapası)
   range: null,         // {r1,c1,r2,c2} çoklu seçim; null => yalnızca etkin hücre
@@ -313,11 +318,13 @@ function showOpened(res) {
     showScreen('word');
     editor.focus();
   } else {
+    state.connections = (res.connections || []).map((c) => ({ ...c }));
     loadSheets(res.sheets);
     showScreen('excel');
   }
   setDirty(false);
   showStatus(`Açıldı: ${fileName()}`);
+  if (res.type === 'excel') scheduleAutoRefresh();
 }
 
 async function newWord() {
@@ -332,6 +339,7 @@ async function newWord() {
 async function newExcel() {
   if (!(await confirmDiscard())) return;
   state.path = null;
+  state.connections = [];
   loadSheets([{ name: 'Sayfa1', data: [] }]);
   showScreen('excel');
   setDirty(false);
@@ -341,7 +349,7 @@ async function save(saveAs) {
   if (state.mode === 'start') return false;
   const payload = { type: state.mode, path: state.path, saveAs };
   if (state.mode === 'word') payload.blocks = htmlToBlocks(editor);
-  else payload.sheets = trimmedSheets();
+  else { payload.sheets = trimmedSheets(); payload.connections = state.connections.map((c) => ({ ...c, mashup: undefined })); }
   const res = await bridge.saveFile(payload);
   if (!res) return false;
   if (res.error) { showStatus(res.error, 4000); return false; }
@@ -1122,6 +1130,7 @@ function loadSheets(sheets) {
     colW: toNumMap(s.colWidths),
     rowH: toNumMap(s.rowHeights),
     fmt: { ...(s.fmt || {}) },
+    queries: (s.queries || []).map((q) => ({ ...q, ref: q.ref ? { ...q.ref } : null })),
   }));
   state.activeSheet = 0;
   state.sel = { r: 0, c: 0 };
@@ -1314,6 +1323,7 @@ function insertRows(at, n = 1) {
   if (at < sh.data.length) sh.data.splice(at, 0, ...Array.from({ length: n }, () => []));
   sh.rowH = shiftMap(sh.rowH, at, n);
   remapFmt(sh, (r, c) => [r >= at ? r + n : r, c]);
+  shiftQueries(sh, 'r', at, n);
   state.view.rows = Math.min(MAX_ROWS, Math.max(state.view.rows, at + n + 5));
   setDirty(true); invalidateCalc();
 }
@@ -1324,6 +1334,7 @@ function deleteRows(at, n = 1) {
   if (at < sh.data.length) sh.data.splice(at, n);
   sh.rowH = shiftMap(sh.rowH, at, -n);
   remapFmt(sh, (r, c) => (r < at ? [r, c] : r >= at + n ? [r - n, c] : null));
+  shiftQueries(sh, 'r', at, -n);
   setDirty(true); invalidateCalc();
 }
 
@@ -1333,6 +1344,7 @@ function insertCols(at, n = 1) {
   sh.data.forEach((row) => { if (row.length > at) row.splice(at, 0, ...Array.from({ length: n }, () => '')); });
   sh.colW = shiftMap(sh.colW, at, n);
   remapFmt(sh, (r, c) => [r, c >= at ? c + n : c]);
+  shiftQueries(sh, 'c', at, n);
   state.view.cols = Math.min(MAX_COLS, Math.max(state.view.cols, at + n + 3));
   setDirty(true); invalidateCalc();
 }
@@ -1343,6 +1355,7 @@ function deleteCols(at, n = 1) {
   sh.data.forEach((row) => { if (row.length > at) row.splice(at, n); });
   sh.colW = shiftMap(sh.colW, at, -n);
   remapFmt(sh, (r, c) => (c < at ? [r, c] : c >= at + n ? [r, c - n] : null));
+  shiftQueries(sh, 'c', at, -n);
   setDirty(true); invalidateCalc();
 }
 
@@ -1787,6 +1800,7 @@ function renderGridOnly() {
   frag.appendChild(thead);
 
   const tbody = document.createElement('tbody');
+  const qrefs = sheetQueries(sheet()).filter((q) => q.ref).map((q) => ({ ...q.ref, h: q.headers }));
   for (let r = 0; r < rows; r++) {
     const tr = document.createElement('tr');
     tr.style.height = `${rowHeight(r)}px`;
@@ -1805,6 +1819,10 @@ function renderGridOnly() {
       td.dataset.r = r;
       td.dataset.c = c;
       renderCellContent(td, r, c);
+      if (qrefs.length) {
+        const g = qrefs.find((x) => r >= x.r1 && r <= x.r2 && c >= x.c1 && c <= x.c2);
+        if (g) { td.classList.add('qry'); if (g.h && r === g.r1) td.classList.add('qry-head'); }
+      }
       tr.appendChild(td);
     }
     tbody.appendChild(tr);
@@ -1872,6 +1890,7 @@ window.addEventListener('resize', () => { ensureFilled(); positionFillHandle(); 
 document.addEventListener('mouseup', endOpGroup);
 
 function renderTabs() {
+  updateDataButton();
   sheetTabs.innerHTML = '';
   state.sheets.forEach((s, i) => {
     const b = document.createElement('button');
@@ -3061,7 +3080,13 @@ function colItems(c) {
 function cellItems(r, c) {
   const rs = rowSpan(r), cs = colSpan(c);
   const lbl = (n, one, many) => (n > 1 ? many.replace('%n', n) : one);
-  const items = [
+  const q = queryAt(r, c);
+  const items = q ? [
+    { label: `⟳ "${q.name}" sorgusunu güncelle`, hint: 'Alt+F5', action: () => refreshQuery(q, state.activeSheet) },
+    { label: 'Sorguyu düzenle…', action: () => openQueryDialog(q, state.activeSheet) },
+    { sep: true },
+  ] : [];
+  items.push(
     { label: 'Kes', hint: 'Ctrl+X', action: async () => { const t = copySelection(true); if (t !== null) { await writeClipboard(t); clearRange(); } } },
     { label: 'Kopyala', hint: 'Ctrl+C', action: async () => { const t = copySelection(false); if (t !== null) await writeClipboard(t); } },
     { label: 'Yapıştır', hint: 'Ctrl+V', action: async () => {
@@ -3089,7 +3114,7 @@ function cellItems(r, c) {
     { sep: true },
     { label: 'İçeriği temizle', hint: 'Delete', action: () => clearRange() },
     { label: 'Biçimi temizle', action: clearFmtSel },
-  ];
+  );
   return items;
 }
 
@@ -3134,7 +3159,8 @@ function openToolbarMenu(kind, btn) {
     items.push({ label: 'Tablo biçimini kaldır', action: () => applyTableStyle(null) });
     items.push({ sep: true });
     items.push({ label: 'Nasıl?', hint: 'alanı seçin ya da içindeki bir hücreye tıklayın', disabled: true, action: () => {} });
-  } else return;
+  } else if (kind === 'data') items = dataMenuItems();
+  else return;
   showMenu(items, rc.left, rc.bottom + 2, kind);
 }
 
@@ -3146,7 +3172,7 @@ async function excelAction(action) {
       beginOp();
       let n = state.sheets.length + 1;
       while (state.sheets.some((s) => s.name === `Sayfa${n}`)) n++;
-      state.sheets.push({ name: `Sayfa${n}`, data: [], colW: {}, rowH: {}, fmt: {} });
+      state.sheets.push({ name: `Sayfa${n}`, data: [], colW: {}, rowH: {}, fmt: {}, queries: [] });
       state.activeSheet = state.sheets.length - 1;
       state.sel = { r: 0, c: 0 };
       state.range = null;
@@ -3210,11 +3236,539 @@ function trimmedSheets() {
       const res = calcValue(r, c);
       if (typeof res === 'number' || typeof res === 'string' || typeof res === 'boolean') calc[fmtKey(r, c)] = res;
     }));
-    return { name: s.name, data: rows.slice(0, end), colWidths, rowHeights, fmt, calc };
+    const queries = sheetQueries(s).filter((q) => q.ref).map((q) => ({ ...q, ref: { ...q.ref } }));
+    return { name: s.name, data: rows.slice(0, end), colWidths, rowHeights, fmt, calc, queries };
   });
   state.activeSheet = saveIdx;
   calcCache.clear();
   return out;
+}
+
+// ===================== SQL Server verisi (bağlantılar ve sorgu tabloları) =====================
+// Bağlantılar çalışma kitabına (state.connections), sorgular bulundukları sayfaya (sheet.queries) aittir.
+// Sorgu: { id, name, connectionId, ref: {r1,c1,r2,c2} | null, headers, kind, tableName, lastRefresh }
+
+const queryDlg = $('#queryDlg'), queriesDlg = $('#queriesDlg'), credDlg = $('#credDlg');
+const sessionPwd = {}; // bağlantı id => bu oturum için girilen parola (dosyaya yazılmaz)
+let sqlBusy = false;
+
+function sheetQueries(sh) { if (!sh.queries) sh.queries = []; return sh.queries; }
+function connOf(q) { return state.connections.find((c) => c.id === q.connectionId) || null; }
+function allQueries() {
+  const out = [];
+  state.sheets.forEach((s, i) => sheetQueries(s).forEach((q) => out.push({ q, sheetIdx: i })));
+  return out;
+}
+function queryAt(r, c, sheetIdx = state.activeSheet) {
+  return sheetQueries(state.sheets[sheetIdx]).find((q) => q.ref && r >= q.ref.r1 && r <= q.ref.r2 && c >= q.ref.c1 && c <= q.ref.c2) || null;
+}
+function nextId(list) { return list.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1; }
+function refText(g) {
+  if (!g) return 'konum yok';
+  const a = `${colName(g.c1)}${g.r1 + 1}`, b = `${colName(g.c2)}${g.r2 + 1}`;
+  return a === b ? a : `${a}:${b}`;
+}
+function parseCellRef(s) {
+  const m = /^\s*\$?([A-Za-z]{1,3})\$?(\d+)\s*$/.exec(s || '');
+  if (!m) return null;
+  const r = Number(m[2]) - 1, c = colIndex(m[1]);
+  if (r < 0 || r >= MAX_ROWS || c < 0 || c >= MAX_COLS) return null;
+  return { r, c };
+}
+function connLabel(c) { return `${c.server || '?'}${c.database ? ' / ' + c.database : ''}`; }
+
+// Satır / sütun ekleme-silme sonrası sorgu aralıklarını kaydır (n<0: silme)
+function shiftQueries(sh, axis, at, n) {
+  const [k1, k2] = axis === 'r' ? ['r1', 'r2'] : ['c1', 'c2'];
+  sheetQueries(sh).forEach((q) => {
+    if (!q.ref) return;
+    let s = q.ref[k1], e = q.ref[k2];
+    if (n > 0) {
+      if (at <= s) { s += n; e += n; } else if (at <= e) e += n;
+    } else {
+      const d = -n, del1 = at, del2 = at + d - 1;
+      if (s >= del1 && e <= del2) { q.ref = null; return; } // tamamı silindi
+      const map = (i) => (i < del1 ? i : i > del2 ? i - d : null);
+      let ns = map(s), ne = map(e);
+      if (ns === null) ns = del1;
+      if (ne === null) ne = del1 - 1;
+      if (ne < ns) { q.ref = null; return; }
+      s = ns; e = ne;
+    }
+    q.ref[k1] = s; q.ref[k2] = e;
+  });
+}
+
+function updateDataButton() {
+  const btn = $('#xlDataBtn');
+  if (!btn) return;
+  const n = allQueries().length;
+  btn.textContent = n ? `⟳ Veri (${n}) ▾` : '⟳ Veri ▾';
+  btn.classList.toggle('has-queries', n > 0);
+}
+
+// ---- Parola ----
+
+function askCredentials(conn) {
+  return new Promise((resolve) => {
+    $('#credInfo').textContent = `${connLabel(conn)} — "${conn.name}" bağlantısı için SQL Server kullanıcı adı ve parolası gerekiyor.`;
+    $('#credUser').value = conn.user || '';
+    $('#credPwd').value = '';
+    $('#credSave').checked = false;
+    const onClose = () => {
+      credDlg.removeEventListener('close', onClose);
+      if (credDlg.returnValue !== 'ok') { resolve(null); return; }
+      resolve({ user: $('#credUser').value.trim(), password: $('#credPwd').value, save: $('#credSave').checked });
+      $('#credPwd').value = '';
+    };
+    credDlg.addEventListener('close', onClose);
+    credDlg.returnValue = '';
+    credDlg.showModal();
+    ($('#credUser').value ? $('#credPwd') : $('#credUser')).focus();
+  });
+}
+
+// Bağlantı için kullanılacak parolayı döndürür ('' Windows kimlik doğrulaması; null => vazgeçildi)
+async function ensurePassword(conn) {
+  if (conn.auth !== 'sql') return '';
+  if (sessionPwd[conn.id]) return sessionPwd[conn.id];
+  if (conn.password) return conn.password;
+  const cred = await askCredentials(conn);
+  if (!cred) return null;
+  if (cred.user && cred.user !== conn.user) { conn.user = cred.user; setDirty(true); }
+  sessionPwd[conn.id] = cred.password;
+  if (cred.save) { conn.password = cred.password; conn.savePassword = true; setDirty(true); }
+  return cred.password;
+}
+
+function connRequest(conn, password) {
+  return {
+    server: conn.server, database: conn.database, auth: conn.auth, user: conn.user, password: password || '',
+    encrypt: !!conn.encrypt, command: conn.command, commandType: conn.commandType === 'table' ? 'table' : 'sql',
+  };
+}
+
+// ---- Güncelleme ----
+
+function setBusy(v) {
+  sqlBusy = v;
+  const btn = $('#xlDataBtn');
+  if (btn) btn.classList.toggle('busy', v);
+}
+
+// Sorgu sonucunu sayfaya yazar: eski alanı temizler, başlık + satırları yazar, aralığı günceller
+function applyQueryResult(q, sheetIdx, res, opts = {}) {
+  const sh = state.sheets[sheetIdx];
+  beginOp();
+  const old = q.ref;
+  if (old) {
+    for (let r = old.r1; r <= Math.min(old.r2, MAX_ROWS - 1); r++) {
+      const row = sh.data[r];
+      if (!row) continue;
+      for (let c = old.c1; c <= old.c2 && c < row.length; c++) row[c] = '';
+    }
+  }
+  const r0 = old.r1, c0 = old.c1;
+  const put = (rr, cc, v) => {
+    while (sh.data.length <= rr) sh.data.push([]);
+    const row = sh.data[rr];
+    while (row.length <= cc) row.push('');
+    row[cc] = v;
+  };
+  let r = r0;
+  const width = Math.max(1, Math.min(res.columns.length, MAX_COLS - c0));
+  if (q.headers) {
+    res.columns.forEach((col, i) => { if (c0 + i < MAX_COLS) put(r, c0 + i, col.name || `Sütun${i + 1}`); });
+    if (opts.newQuery) res.columns.forEach((col, i) => { if (c0 + i < MAX_COLS) sh.fmt[fmtKey(r, c0 + i)] = { ...(sh.fmt[fmtKey(r, c0 + i)] || {}), b: true }; });
+    r++;
+  }
+  let written = 0;
+  for (const row of res.rows) {
+    if (r >= MAX_ROWS) break;
+    for (let i = 0; i < row.length && c0 + i < MAX_COLS; i++) put(r, c0 + i, row[i] == null ? '' : String(row[i]));
+    r++; written++;
+  }
+  q.ref = { r1: r0, c1: c0, r2: Math.max(r0, r - 1), c2: c0 + width - 1 };
+  q.lastRefresh = new Date().toISOString();
+  endOpGroup();
+  invalidateCalc();
+  setDirty(true);
+  if (sheetIdx === state.activeSheet) {
+    state.view.rows = Math.min(MAX_ROWS, Math.max(state.view.rows, q.ref.r2 + 6));
+    state.view.cols = Math.min(MAX_COLS, Math.max(state.view.cols, q.ref.c2 + 3));
+    renderGrid();
+  }
+  updateDataButton();
+  return written;
+}
+
+async function refreshQuery(q, sheetIdx, opts = {}) {
+  if (sqlBusy) { showStatus('Bir sorgu zaten çalışıyor, bitmesini bekleyin', 3000); return false; }
+  const conn = connOf(q);
+  if (!conn) { showStatus(`"${q.name}": bağlantı bulunamadı. Sorguyu düzenleyip bağlantı seçin.`, 5000); return false; }
+  if (!conn.server) { showStatus(`"${q.name}": ${conn.reason || 'sunucu adı yok'}. Sorguyu düzenleyin.`, 6000); return false; }
+  if (!conn.command || conn.commandType === 'cube') { showStatus(`"${q.name}": ${conn.reason || 'çalıştırılacak SQL komutu yok'}. Sorguyu düzenleyin.`, 6000); return false; }
+  const pwd = await ensurePassword(conn);
+  if (pwd === null) return false;
+  if (!q.ref) {
+    const r = sheetIdx === state.activeSheet ? state.sel.r : 0;
+    const c = sheetIdx === state.activeSheet ? state.sel.c : 0;
+    q.ref = { r1: r, c1: c, r2: r, c2: c };
+  }
+  const maxRows = Math.max(1, MAX_ROWS - q.ref.r1 - (q.headers ? 1 : 0));
+  setBusy(true);
+  showStatus(`"${q.name}" güncelleniyor… (${connLabel(conn)})`, 120000);
+  let res;
+  try {
+    res = await bridge.sqlRun(connRequest(conn, pwd), { maxRows, timeout: 120 });
+  } finally { setBusy(false); }
+  if (!res || res.error) {
+    const msg = (res && res.error) || 'bilinmeyen hata';
+    if (conn.auth === 'sql' && /login|oturum|password|parola|kullanıcı/i.test(msg)) { delete sessionPwd[conn.id]; if (!conn.savePassword) conn.password = ''; }
+    showStatus(`"${q.name}" güncellenemedi: ${msg}`, 10000);
+    if (!opts.quiet) bridge.message({ type: 'error', message: `"${q.name}" sorgusu güncellenemedi`, detail: `${connLabel(conn)}\n\n${msg}` });
+    return false;
+  }
+  const n = applyQueryResult(q, sheetIdx, res, opts);
+  showStatus(`"${q.name}": ${n} satır güncellendi${res.truncated ? ' (sonuç kırpıldı: tablo sınırına ulaşıldı)' : ''}`, 4000);
+  return true;
+}
+
+async function refreshAll(opts = {}) {
+  let list = allQueries();
+  if (opts.onlyOnLoad) list = list.filter(({ q }) => { const c = connOf(q); return c && c.refreshOnLoad; });
+  if (!list.length) { if (!opts.onlyOnLoad) showStatus('Güncellenecek sorgu yok. Veri ▾ menüsünden yeni sorgu ekleyin.', 4000); return; }
+  let ok = 0;
+  const failed = [];
+  for (const { q, sheetIdx } of list) {
+    if (await refreshQuery(q, sheetIdx, { quiet: true })) ok++; else failed.push(q.name);
+  }
+  showStatus(failed.length ? `${ok} sorgu güncellendi, ${failed.length} başarısız: ${failed.join(', ')}` : `${ok} sorgu güncellendi`, 6000);
+}
+
+function refreshCurrent() {
+  const q = queryAt(state.sel.r, state.sel.c);
+  if (q) return refreshQuery(q, state.activeSheet);
+  const all = allQueries();
+  if (all.length === 1) return refreshQuery(all[0].q, all[0].sheetIdx);
+  if (!all.length) { showStatus('Bu tabloda SQL sorgusu yok. Veri ▾ menüsünden yeni sorgu ekleyin.', 4000); return undefined; }
+  const btn = $('#xlDataBtn');
+  const rc = btn.getBoundingClientRect();
+  showMenu(dataMenuItems(), rc.left, rc.bottom + 2, 'data');
+  return undefined;
+}
+
+function scheduleAutoRefresh() {
+  const list = allQueries().filter(({ q }) => { const c = connOf(q); return c && c.refreshOnLoad && c.server; });
+  if (!list.length) return;
+  setTimeout(() => { if (state.mode === 'excel') refreshAll({ onlyOnLoad: true }); }, 500);
+}
+
+function dataMenuItems() {
+  const all = allQueries();
+  const items = [{ label: 'Tümünü güncelle', hint: 'Ctrl+Alt+F5', disabled: !all.length, action: () => refreshAll() }];
+  if (all.length) {
+    items.push({ sep: true });
+    all.slice(0, 12).forEach(({ q, sheetIdx }) => {
+      items.push({ label: `⟳ ${q.name}`, hint: `${state.sheets[sheetIdx].name}!${refText(q.ref)}`, action: () => refreshQuery(q, sheetIdx) });
+    });
+    if (all.length > 12) items.push({ label: `… ${all.length - 12} sorgu daha (Sorguları yönet)`, action: openQueriesDialog });
+  }
+  items.push({ sep: true });
+  items.push({ label: 'Yeni SQL Server sorgusu…', action: () => openQueryDialog(null, state.activeSheet) });
+  items.push({ label: 'Sorguları ve bağlantıları yönet…', action: openQueriesDialog });
+  return items;
+}
+
+// ---- Sorgu düzenleme diyaloğu ----
+
+const qEl = {
+  form: $('#queryForm'), title: $('#queryDlgTitle'), name: $('#qName'), conn: $('#qConn'), server: $('#qServer'), db: $('#qDb'),
+  auth: $('#qAuth'), user: $('#qUser'), pwd: $('#qPwd'), savePwd: $('#qSavePwd'), encrypt: $('#qEncrypt'),
+  test: $('#qTest'), testResult: $('#qTestResult'), cmdType: $('#qCmdType'), table: $('#qTable'), listTables: $('#qListTables'),
+  command: $('#qCommand'), commandLabel: $('#qCommandLabel'), sheet: $('#qSheet'), cell: $('#qCell'), headers: $('#qHeaders'), refreshOnLoad: $('#qRefreshOnLoad'),
+};
+
+function qUpdateAuth() {
+  queryDlg.classList.toggle('no-sqlauth', qEl.auth.value !== 'sql');
+}
+function qUpdateCmdType() {
+  const table = qEl.cmdType.value === 'table';
+  qEl.commandLabel.firstChild.textContent = table ? 'Tablo / görünüm adı (ör. dbo.Musteri) ' : 'SQL komutu ';
+  qEl.command.placeholder = table ? 'dbo.Tablo ya da "şema"."Tablo"' : 'SELECT * FROM dbo.Tablo WHERE ...';
+  qEl.command.rows = table ? 2 : 6;
+}
+function qFillConn(conn) {
+  qEl.server.value = conn ? conn.server || '' : '';
+  qEl.db.value = conn ? conn.database || '' : '';
+  qEl.auth.value = conn && conn.auth === 'sql' ? 'sql' : 'windows';
+  qEl.user.value = conn ? conn.user || '' : '';
+  qEl.pwd.value = '';
+  qEl.pwd.placeholder = conn && conn.auth === 'sql' && (conn.password || sessionPwd[conn.id]) ? '(parola kayıtlı; değiştirmek için yazın)' : '';
+  qEl.savePwd.checked = !!(conn && conn.savePassword && conn.password);
+  qEl.encrypt.checked = !!(conn && conn.encrypt);
+  qEl.cmdType.value = conn && conn.commandType === 'table' ? 'table' : 'sql';
+  qEl.command.value = conn ? conn.command || '' : '';
+  qEl.refreshOnLoad.checked = !!(conn && conn.refreshOnLoad);
+  qEl.testResult.textContent = conn && !conn.supported && conn.reason ? conn.reason : '';
+  qEl.testResult.className = 'hint' + (conn && !conn.supported && conn.reason ? ' err' : '');
+  if (conn && conn.mashup && !conn.command) qEl.command.placeholder = 'Power Query kodu SQL\'e dönüştürülemedi; SQL komutunu buraya yazın';
+  qUpdateAuth();
+  qUpdateCmdType();
+}
+function qConnFromFields(password) {
+  return {
+    server: qEl.server.value.trim(), database: qEl.db.value.trim(), auth: qEl.auth.value, user: qEl.user.value.trim(),
+    password: password, encrypt: qEl.encrypt.checked, command: qEl.command.value.trim(), commandType: qEl.cmdType.value,
+  };
+}
+function qSelectedConn() {
+  const v = qEl.conn.value;
+  return v === 'new' ? null : state.connections.find((c) => String(c.id) === v) || null;
+}
+// Alanlardaki bağlantı için parola: yazılan, oturumda girilen ya da dosyadaki
+function qPassword() {
+  const conn = qSelectedConn();
+  return qEl.pwd.value || (conn && (sessionPwd[conn.id] || conn.password)) || '';
+}
+
+qEl.conn.addEventListener('change', () => qFillConn(qSelectedConn()));
+qEl.auth.addEventListener('change', qUpdateAuth);
+qEl.cmdType.addEventListener('change', qUpdateCmdType);
+qEl.table.addEventListener('change', () => {
+  if (!qEl.table.value) return;
+  qEl.cmdType.value = 'table';
+  qUpdateCmdType();
+  qEl.command.value = qEl.table.value;
+});
+qEl.test.addEventListener('click', async () => {
+  const c = qConnFromFields(qPassword());
+  if (!c.server) { qEl.testResult.textContent = 'Sunucu adı girin'; qEl.testResult.className = 'hint err'; return; }
+  qEl.testResult.textContent = 'Bağlanıyor…'; qEl.testResult.className = 'hint';
+  qEl.test.disabled = true;
+  const res = await bridge.sqlTest(c);
+  qEl.test.disabled = false;
+  if (res && res.ok) { qEl.testResult.textContent = `Bağlandı: ${res.server}${res.database ? ' / ' + res.database : ''} — ${res.version}`; qEl.testResult.className = 'hint ok'; }
+  else { qEl.testResult.textContent = (res && res.error) || 'Bağlanamadı'; qEl.testResult.className = 'hint err'; }
+});
+qEl.listTables.addEventListener('click', async () => {
+  const c = qConnFromFields(qPassword());
+  if (!c.server) { qEl.testResult.textContent = 'Sunucu adı girin'; qEl.testResult.className = 'hint err'; return; }
+  qEl.listTables.disabled = true;
+  qEl.table.innerHTML = '<option value="">Listeleniyor…</option>';
+  const res = await bridge.sqlTables(c);
+  qEl.listTables.disabled = false;
+  qEl.table.innerHTML = '';
+  if (!res || res.error) {
+    qEl.table.innerHTML = '<option value="">— listelenemedi —</option>';
+    qEl.testResult.textContent = (res && res.error) || 'Tablolar listelenemedi'; qEl.testResult.className = 'hint err';
+    return;
+  }
+  const o0 = document.createElement('option'); o0.value = ''; o0.textContent = `— ${res.tables.length} tablo / görünüm; seçince komut yazılır —`;
+  qEl.table.appendChild(o0);
+  res.tables.forEach((t) => {
+    const o = document.createElement('option');
+    o.value = `"${t.schema}"."${t.name}"`;
+    o.textContent = `${t.schema}.${t.name}${t.type === 'view' ? ' (görünüm)' : ''}`;
+    qEl.table.appendChild(o);
+  });
+});
+qEl.form.addEventListener('submit', (e) => {
+  const v = e.submitter ? e.submitter.value : 'ok';
+  if (v === 'cancel') return;
+  if (!qEl.command.value.trim()) { e.preventDefault(); qEl.command.focus(); showStatus(qEl.cmdType.value === 'table' ? 'Tablo adı girin' : 'SQL komutu girin', 3000); return; }
+  if (!parseCellRef(qEl.cell.value)) { e.preventDefault(); qEl.cell.focus(); showStatus('Geçerli bir hücre adresi girin (ör. A1)', 3000); }
+});
+
+// q: düzenlenecek sorgu (null => yeni). presetConn: yeni sorgu için önceden seçili bağlantı
+function openQueryDialog(q, sheetIdx = state.activeSheet, presetConn = null) {
+  hidePopups();
+  const conn = q ? connOf(q) : presetConn;
+  qEl.title.textContent = q ? `Sorguyu düzenle: ${q.name}` : 'Yeni SQL Server sorgusu';
+  qEl.name.value = q ? q.name : (presetConn ? presetConn.name : `Sorgu${nextId(allQueries().map((x) => x.q))}`);
+  qEl.conn.innerHTML = '';
+  const newOpt = document.createElement('option'); newOpt.value = 'new'; newOpt.textContent = 'Yeni bağlantı';
+  qEl.conn.appendChild(newOpt);
+  state.connections.forEach((c) => {
+    const o = document.createElement('option');
+    o.value = String(c.id);
+    o.textContent = `${c.name} — ${connLabel(c)}`;
+    qEl.conn.appendChild(o);
+  });
+  qEl.conn.value = conn ? String(conn.id) : 'new';
+  qFillConn(conn);
+  qEl.table.innerHTML = '<option value="">— sunucudan listelemek için "Listele" —</option>';
+  qEl.sheet.innerHTML = '';
+  state.sheets.forEach((s, i) => { const o = document.createElement('option'); o.value = String(i); o.textContent = s.name; qEl.sheet.appendChild(o); });
+  qEl.sheet.value = String(sheetIdx);
+  const at = q && q.ref ? { r: q.ref.r1, c: q.ref.c1 } : { r: state.sel.r, c: state.sel.c };
+  qEl.cell.value = `${colName(at.c)}${at.r + 1}`;
+  qEl.headers.checked = q ? q.headers !== false : true;
+
+  const onClose = () => {
+    queryDlg.removeEventListener('close', onClose);
+    const rv = queryDlg.returnValue;
+    const pwdTyped = qEl.pwd.value;
+    qEl.pwd.value = '';
+    if (rv !== 'ok' && rv !== 'save') return;
+    const fields = qConnFromFields('');
+    let target = qSelectedConn();
+    beginOp();
+    if (!target) {
+      target = {
+        id: nextId(state.connections), name: qEl.name.value.trim() || 'Bağlantı', description: '',
+        server: '', database: '', auth: 'windows', user: '', password: '', savePassword: false, encrypt: false,
+        command: '', commandType: 'sql', refreshOnLoad: false, supported: true, reason: '', mashup: null, provider: 'SQLOLEDB.1',
+      };
+      state.connections.push(target);
+    }
+    Object.assign(target, {
+      server: fields.server, database: fields.database, auth: fields.auth, user: fields.user, encrypt: fields.encrypt,
+      command: fields.command, commandType: fields.commandType, refreshOnLoad: qEl.refreshOnLoad.checked, supported: true, reason: '',
+    });
+    if (target.auth === 'sql') {
+      const save = qEl.savePwd.checked;
+      if (pwdTyped) { sessionPwd[target.id] = pwdTyped; target.password = save ? pwdTyped : ''; }
+      else if (!save) target.password = '';
+      target.savePassword = save && !!target.password;
+    } else { target.password = ''; target.savePassword = false; delete sessionPwd[target.id]; }
+    if (!q || target.name === q.name) target.name = qEl.name.value.trim() || target.name;
+
+    const destIdx = Number(qEl.sheet.value);
+    const cell = parseCellRef(qEl.cell.value) || { r: 0, c: 0 };
+    let query = q;
+    if (!query) {
+      query = { id: nextId(allQueries().map((x) => x.q)), name: '', connectionId: target.id, ref: null, headers: true, kind: 'table', tableName: '', lastRefresh: null };
+      sheetQueries(state.sheets[destIdx]).push(query);
+    } else {
+      const curIdx = state.sheets.findIndex((s) => sheetQueries(s).includes(query));
+      if (curIdx >= 0 && curIdx !== destIdx) {
+        state.sheets[curIdx].queries = sheetQueries(state.sheets[curIdx]).filter((x) => x !== query);
+        sheetQueries(state.sheets[destIdx]).push(query);
+        query.ref = null;
+      }
+    }
+    query.name = qEl.name.value.trim() || query.name || 'Sorgu';
+    query.connectionId = target.id;
+    query.headers = qEl.headers.checked;
+    if (!query.ref || query.ref.r1 !== cell.r || query.ref.c1 !== cell.c) query.ref = { r1: cell.r, c1: cell.c, r2: cell.r, c2: cell.c };
+    endOpGroup();
+    setDirty(true);
+    updateDataButton();
+    if (destIdx === state.activeSheet) renderGrid();
+    if (rv === 'ok') refreshQuery(query, destIdx, { newQuery: !q });
+    else showStatus(`"${query.name}" kaydedildi (güncellemek için Veri ▾ menüsü ya da Alt+F5)`, 4000);
+  };
+  queryDlg.addEventListener('close', onClose);
+  queryDlg.returnValue = '';
+  queryDlg.showModal();
+  (q ? qEl.command : qEl.name).focus();
+}
+
+// ---- Sorgular ve bağlantılar listesi ----
+
+function renderQueryList() {
+  const box = $('#queryList');
+  box.innerHTML = '';
+  const all = allQueries();
+  const usedConn = new Set(all.map(({ q }) => q.connectionId));
+  const unused = state.connections.filter((c) => !usedConn.has(c.id));
+  if (!all.length && !unused.length) {
+    box.innerHTML = '<div class="q-empty">Bu çalışma kitabında SQL Server bağlantısı yok.<br>"Yeni sorgu…" ile bir sunucudan veri çekin.</div>';
+    return;
+  }
+  const row = (title, metas, actions, cls = '') => {
+    const d = document.createElement('div');
+    d.className = `q-row ${cls}`.trim();
+    const t = document.createElement('div'); t.className = 'q-title'; t.textContent = title; d.appendChild(t);
+    const a = document.createElement('div'); a.className = 'q-actions';
+    actions.forEach(([label, tip, act, attrs]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.title = tip;
+      Object.entries(attrs).forEach(([k, v]) => { b.dataset[k] = v; });
+      b.dataset.act = act;
+      a.appendChild(b);
+    });
+    d.appendChild(a);
+    metas.forEach(([text, err]) => { const m = document.createElement('div'); m.className = 'q-meta' + (err ? ' err' : ''); m.textContent = text; d.appendChild(m); });
+    return d;
+  };
+  if (all.length) {
+    const sec = document.createElement('div'); sec.className = 'q-section'; sec.textContent = `Sorgular (${all.length})`; box.appendChild(sec);
+    all.forEach(({ q, sheetIdx }) => {
+      const c = connOf(q);
+      const metas = [[`${state.sheets[sheetIdx].name}!${refText(q.ref)} · ${c ? `${c.name} — ${connLabel(c)}` : 'bağlantı yok'}${c && c.auth === 'sql' ? ` · kullanıcı: ${c.user || '?'}` : ' · Windows kimlik doğrulaması'}`, !c]];
+      if (c && c.command) metas.push([(c.commandType === 'table' ? 'Tablo: ' : 'SQL: ') + c.command.replace(/\s+/g, ' ').slice(0, 140), false]);
+      if (c && !c.supported && c.reason) metas.push([c.reason, true]);
+      metas.push([`${q.lastRefresh ? 'Son güncelleme: ' + new Date(q.lastRefresh).toLocaleString('tr-TR') : 'Bu oturumda güncellenmedi'}${c && c.refreshOnLoad ? ' · açılışta güncellenir' : ''}`, false]);
+      box.appendChild(row(q.name, metas, [
+        ['⟳ Güncelle', 'Sorguyu şimdi çalıştır', 'refresh', { s: sheetIdx, q: q.id }],
+        ['✎ Düzenle', 'Bağlantı, komut ve konumu düzenle', 'edit', { s: sheetIdx, q: q.id }],
+        ['✕ Kaldır', 'Sorguyu kaldır (veriler sayfada kalır)', 'delete', { s: sheetIdx, q: q.id }],
+      ]));
+    });
+  }
+  if (unused.length) {
+    const sec = document.createElement('div'); sec.className = 'q-section'; sec.textContent = `Sorgusu olmayan bağlantılar (${unused.length})`; box.appendChild(sec);
+    unused.forEach((c) => {
+      const metas = [[`${connLabel(c)} · ${c.auth === 'sql' ? 'kullanıcı: ' + (c.user || '?') : 'Windows kimlik doğrulaması'}`, false]];
+      if (c.command) metas.push([(c.commandType === 'table' ? 'Tablo: ' : 'SQL: ') + c.command.replace(/\s+/g, ' ').slice(0, 140), false]);
+      if (!c.supported && c.reason) metas.push([c.reason, true]);
+      box.appendChild(row(c.name, metas, [
+        ['＋ Sorgu', 'Bu bağlantıyla yeni sorgu oluştur', 'new-from', { c: c.id }],
+        ['✕ Sil', 'Bağlantıyı sil', 'delete-conn', { c: c.id }],
+      ], 'unused'));
+    });
+  }
+}
+
+$('#queryList').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'delete-conn') {
+    const id = Number(b.dataset.c);
+    const c = state.connections.find((x) => x.id === id);
+    if (c && window.confirm(`"${c.name}" bağlantısı silinsin mi?`)) {
+      state.connections = state.connections.filter((x) => x.id !== id);
+      delete sessionPwd[id];
+      setDirty(true);
+      renderQueryList();
+    }
+    return;
+  }
+  if (act === 'new-from') {
+    const c = state.connections.find((x) => x.id === Number(b.dataset.c));
+    queriesDlg.close();
+    openQueryDialog(null, state.activeSheet, c);
+    return;
+  }
+  const sheetIdx = Number(b.dataset.s);
+  const q = sheetQueries(state.sheets[sheetIdx] || {}).find((x) => x.id === Number(b.dataset.q));
+  if (!q) return;
+  if (act === 'edit') { queriesDlg.close(); openQueryDialog(q, sheetIdx); }
+  else if (act === 'delete') {
+    if (!window.confirm(`"${q.name}" sorgusu kaldırılsın mı? Hücrelerdeki veriler silinmez.`)) return;
+    beginOp();
+    state.sheets[sheetIdx].queries = sheetQueries(state.sheets[sheetIdx]).filter((x) => x !== q);
+    endOpGroup();
+    setDirty(true);
+    updateDataButton();
+    if (sheetIdx === state.activeSheet) renderGrid();
+    renderQueryList();
+  } else if (act === 'refresh') {
+    queriesDlg.close();
+    if (sheetIdx !== state.activeSheet) { state.activeSheet = sheetIdx; state.sel = { r: 0, c: 0 }; state.range = null; invalidateCalc(); renderTabs(); renderGrid(); }
+    await refreshQuery(q, sheetIdx);
+  }
+});
+$('#qlClose').addEventListener('click', () => queriesDlg.close());
+$('#qlNew').addEventListener('click', () => { queriesDlg.close(); openQueryDialog(null, state.activeSheet); });
+$('#qlRefreshAll').addEventListener('click', () => { queriesDlg.close(); refreshAll(); });
+
+function openQueriesDialog() {
+  hidePopups();
+  renderQueryList();
+  queriesDlg.showModal();
 }
 
 // ===================== Olaylar =====================
@@ -3266,8 +3820,18 @@ function handleAction(action) {
     case 'replace': return openFind(true);
     case 'find-next': return stepFind(1);
     case 'find-prev': return stepFind(-1);
+    case 'refresh-all': return needExcel() && refreshAll();
+    case 'refresh-current': return needExcel() && refreshCurrent();
+    case 'new-query': return needExcel() && openQueryDialog(null, state.activeSheet);
+    case 'manage-queries': return needExcel() && openQueriesDialog();
     default: return undefined;
   }
+}
+
+function needExcel() {
+  if (state.mode === 'excel') return true;
+  showStatus('Bu komut için önce bir Excel tablosu açın', 3000);
+  return false;
 }
 
 bridge.onMenu(handleAction);
@@ -3287,6 +3851,11 @@ function doRedo() {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (!menuEl.classList.contains('hidden') || !paletteEl.classList.contains('hidden'))) { hidePopups(); return; }
   if (e.key === 'F3') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); return; }
+  if (e.key === 'F5' && e.altKey && state.mode === 'excel') {
+    e.preventDefault();
+    if (!window.api) { if (e.ctrlKey) refreshAll(); else refreshCurrent(); } // Electron'da Veri menüsü kısayolu yakalar
+    return;
+  }
   if (!(e.ctrlKey || e.metaKey)) return;
   const k = e.key.toLowerCase();
   if (state.mode === 'excel' && !inTextInput() && !e.altKey && (k === 'z' || k === 'y')) {

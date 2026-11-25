@@ -62,6 +62,14 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 - Excel'den kopyalanan çok hücreli veriyi yapıştırma
 - **Geri al / yinele:** araç çubuğundaki ↶ ↷ düğmeleri, Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) ya da Düzen menüsü; hücre yazma, silme, yapıştırma, doldurma, biçim, satır/sütun ekleme-silme-taşıma, genişlik/yükseklik, sayfa ekleme/silme/adlandırma ve bul-değiştir dahil son 60 işlem geri alınır (aynı hücrede yazmaya devam etmek tek adımdır)
 
+**SQL Server verisi (Excel)**
+- Excel'de **Veri > SQL Server'dan** (Power Query dahil) ya da eski **Dış Veri Al** ile oluşturulmuş dosyalar açılır; dosyadaki bağlantılar (`xl/connections.xml`), sorgu tabloları ve Power Query (DataMashup) tanımları okunur. Sorgu alanları ızgarada hafif mavi, başlık satırı mavi alt çizgiyle gösterilir
+- **⟳ Veri ▾** menüsü (ya da üst menüdeki **Veri**): **Tümünü güncelle** (Ctrl+Alt+F5), tek sorguyu güncelle (Alt+F5 ya da hücreye sağ tık), **Yeni SQL Server sorgusu…**, **Sorguları ve bağlantıları yönet…**
+- Güncelleme sorguyu sunucuda çalıştırır, eski alanı temizler ve sonucu aynı yerden başlayarak yazar (başlık satırı dahil, satır sayısı değişebilir); geri alınabilir (Ctrl+Z)
+- **Yeni sorgu:** sunucu, veritabanı, kimlik doğrulama (Windows ya da SQL Server kullanıcısı), SQL komutu ya da tablo/görünüm seçimi (**Listele** sunucudaki tabloları getirir), hedef sayfa ve hücre, **Bağlantıyı sına**; **Dosya açılınca otomatik güncelle** seçilirse dosya her açılışta sunucudan yenilenir
+- Windows kimlik doğrulaması için ek sürücü gerekmez (Windows'taki .NET `System.Data.SqlClient` kullanılır, Excel'deki gibi oturum açan kullanıcıyla bağlanır). SQL Server kullanıcısıyla bağlanırken parola her oturumda sorulur; yalnızca **Parolayı dosyada sakla** işaretlenirse dosyaya yazılır
+- Kaydedince bağlantılar ve sorgu tabloları .xlsx'e geri yazılır (Excel tablosu + `queryTable` + `connections.xml`); dosya Excel'de açılıp **Veri > Tümünü Yenile** ile de güncellenebilir. Power Query bağlantıları klasik OLE DB (SQLOLEDB) bağlantısına dönüştürülür
+
 **Her iki editör**
 - **Bul / Değiştir:** Ctrl+F arama çubuğunu açar (seçili metin ya da etkin hücre otomatik yazılır); yazarken eşleşmeler sarı, geçerli olan turuncu vurgulanır, sayaç "3 / 12" gösterir. Enter / F3 sonraki, Shift+Enter / Shift+F3 önceki, **Aa** büyük-küçük harf duyarlılığı (Türkçe İ/ı doğru işlenir), Esc kapatır ve bulunan yere gider. Ctrl+H değiştir satırını açar: **Değiştir** geçerli eşleşmeyi, **Tümünü değiştir** hepsini değiştirir (Word'de Ctrl+Z ile geri alınır). Excel'de hücre değerleri ve formül sonuçlarında arar; **Tüm sayfalar** kutusuyla diğer sayfalara da bakar
 - Yakınlaştırma: araç çubuğundaki − / % / + düğmeleri, Ctrl+fare tekerleği, Ctrl++ / Ctrl+− / Ctrl+0
@@ -80,6 +88,7 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 | F3 / Shift+F3 | Sonraki / önceki eşleşme |
 | Ctrl+Z / Ctrl+Y | Geri al / yinele (araç çubuğunda ↶ ↷) |
 | Ctrl+D / Ctrl+R | Aşağı / sağa doldur (Excel) |
+| Alt+F5 / Ctrl+Alt+F5 | Seçili sorguyu / tüm SQL sorgularını güncelle (Excel) |
 | Alt+= | Otomatik toplam (Excel) |
 | F2 / çift tık | Formül hücresini düzenle (Excel) |
 | Tab | Tabloda sonraki hücre (Word) |
@@ -91,10 +100,14 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 
 Basit bir editördür: Word'de resim, sayfa düzeni, üstbilgi/altbilgi ve iç içe tablolar desteklenmez. Excel'de grafik, birleştirilmiş hücre ve sayı biçimi (para birimi, tarih vb.) yoktur; formül desteği yukarıdaki işlevlerle sınırlıdır (tanınmayan işlevler #AD? gösterir, ancak dosyada korunur ve Excel'de hesaplanır). "İnce" yazı yalnızca Light yüzü olan yazı tiplerinde (Calibri, Segoe UI) dosyaya yazılır. .xls ve .csv biçimlerinde hücre biçimleri kaydedilmez.
 
+SQL Server: yalnızca SQL Server bağlantıları desteklenir (OLAP küpleri, metin/web kaynakları ve ODBC DSN adları çözülmez; DSN'li dosyalarda sunucu adı elle girilir). Power Query sorgularından yalnızca `Sql.Database(...)` kaynağı, `Query="..."` ya da `Schema/Item` gezintisi çıkarılabilir; dönüşümler (filtre, birleştirme vb.) aktarılmaz, komut gerekirse elle düzenlenir. Sorgu sonucu tablo sınırıyla (5000 satır × 256 sütun) kırpılır. .xls / .csv olarak kaydedilince bağlantılar yazılmaz. Sorgu alanı satır/sütun ekleme-silmeyle kayar, sürükleyerek taşımada güncellenmez.
+
 ## Dosyalar
 
 - `main.js` – Electron ana süreç, menü, dosya diyalogları, komut satırı / çift tık ile dosya açma (tek örnek, çok pencere)
 - `office.js` – Word/Excel okuma-yazma mantığı (.xlsx için `exceljs`, .xls/.csv için `xlsx`, .docx için `docx` + ham XML okuma)
+- `veri-baglanti.js` – .xlsx içindeki SQL Server bağlantılarını, sorgu tablolarını ve Power Query tanımlarını okur; kaydederken geri yazar
+- `sql.js`, `sql-sorgu.ps1` – SQL Server sorgularını Windows'taki .NET SqlClient ile (PowerShell üzerinden) çalıştırır
 - `renderer.js` – Arayüz (Word ve Excel editörleri)
 - `index.html`, `style.css` – Arayüz yapısı ve görünümü
 - `build/` – Uygulama simgesi (icon.svg, icon.png, icon.ico) ve simge üretme betiği

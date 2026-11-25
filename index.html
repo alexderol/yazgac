@@ -84,6 +84,8 @@
       <button data-xl="rename-sheet" title="Sayfayı yeniden adlandır">✏ Sayfa</button>
       <button data-xl="del-sheet" title="Sayfayı sil">− Sayfa</button>
       <span class="sep"></span>
+      <button data-xl-menu="data" id="xlDataBtn" title="SQL Server verisi: güncelle, yeni sorgu, bağlantılar (Alt+F5 / Ctrl+Alt+F5)">⟳ Veri ▾</button>
+      <span class="sep"></span>
       <button data-zoom="out" title="Uzaklaştır (Ctrl+−)">−</button>
       <button data-zoom="reset" class="zoom-label" title="Yakınlaştırmayı sıfırla (Ctrl+0)">100%</button>
       <button data-zoom="in" title="Yakınlaştır (Ctrl++)">+</button>
@@ -175,6 +177,91 @@
       <menu>
         <button value="ok" class="primary">Ekle</button>
         <button value="cancel" type="submit" formnovalidate>İptal</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- SQL Server sorgusu düzenleme diyaloğu -->
+  <dialog id="queryDlg" class="wide">
+    <form method="dialog" id="queryForm">
+      <h3 id="queryDlgTitle">SQL Server sorgusu</h3>
+      <div class="row">
+        <label>Sorgu adı <input id="qName" type="text" autocomplete="off" required></label>
+        <label>Bağlantı <select id="qConn"></select></label>
+      </div>
+      <div class="row">
+        <label>Sunucu <input id="qServer" type="text" autocomplete="off" placeholder="SUNUCU\ÖRNEK ya da sunucu,1433" required></label>
+        <label>Veritabanı <input id="qDb" type="text" autocomplete="off"></label>
+      </div>
+      <div class="row">
+        <label>Kimlik doğrulama
+          <select id="qAuth">
+            <option value="windows">Windows (oturum açan kullanıcı)</option>
+            <option value="sql">SQL Server kullanıcısı</option>
+          </select>
+        </label>
+        <label class="sqlauth">Kullanıcı <input id="qUser" type="text" autocomplete="off"></label>
+        <label class="sqlauth">Parola <input id="qPwd" type="password" autocomplete="off"></label>
+      </div>
+      <div class="row checks">
+        <label class="check sqlauth"><input id="qSavePwd" type="checkbox"> Parolayı dosyada sakla</label>
+        <label class="check"><input id="qEncrypt" type="checkbox"> Şifreli bağlantı (Encrypt)</label>
+        <button type="button" id="qTest" class="small">Bağlantıyı sına</button>
+        <span id="qTestResult" class="hint"></span>
+      </div>
+      <div class="row">
+        <label>Komut türü
+          <select id="qCmdType">
+            <option value="sql">SQL sorgusu</option>
+            <option value="table">Tablo / görünüm</option>
+          </select>
+        </label>
+        <label>Tablo listesi
+          <span class="inline">
+            <select id="qTable"><option value="">— sunucudan listelemek için tıklayın —</option></select>
+            <button type="button" id="qListTables" class="small" title="Veritabanındaki tablo ve görünümleri listele">Listele</button>
+          </span>
+        </label>
+      </div>
+      <label id="qCommandLabel">SQL komutu <textarea id="qCommand" rows="6" spellcheck="false" placeholder="SELECT * FROM dbo.Tablo WHERE ..."></textarea></label>
+      <div class="row">
+        <label>Hedef sayfa <select id="qSheet"></select></label>
+        <label>Sol üst hücre <input id="qCell" type="text" value="A1" autocomplete="off"></label>
+      </div>
+      <div class="row checks">
+        <label class="check"><input id="qHeaders" type="checkbox" checked> İlk satıra sütun başlıklarını yaz</label>
+        <label class="check"><input id="qRefreshOnLoad" type="checkbox"> Dosya açılınca otomatik güncelle</label>
+      </div>
+      <menu>
+        <button value="ok" class="primary">Kaydet ve güncelle</button>
+        <button value="save">Yalnızca kaydet</button>
+        <button value="cancel" formnovalidate>İptal</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- Sorgular ve bağlantılar listesi -->
+  <dialog id="queriesDlg" class="wide">
+    <h3>Sorgular ve bağlantılar</h3>
+    <div id="queryList" class="query-list"></div>
+    <menu>
+      <button id="qlClose" class="primary">Kapat</button>
+      <button id="qlRefreshAll">Tümünü güncelle</button>
+      <button id="qlNew">Yeni sorgu…</button>
+    </menu>
+  </dialog>
+
+  <!-- Parola isteme diyaloğu -->
+  <dialog id="credDlg">
+    <form method="dialog">
+      <h3>SQL Server oturumu</h3>
+      <p id="credInfo" class="hint"></p>
+      <label>Kullanıcı <input id="credUser" type="text" autocomplete="off"></label>
+      <label>Parola <input id="credPwd" type="password" autocomplete="off"></label>
+      <label class="check"><input id="credSave" type="checkbox"> Parolayı dosyada sakla (önerilmez)</label>
+      <menu>
+        <button value="ok" class="primary">Bağlan</button>
+        <button value="cancel" formnovalidate>İptal</button>
       </menu>
     </form>
   </dialog>

@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { readExcel, writeExcel, readWord, writeWord } = require('./office');
+const sql = require('./sql');
 
 const WORD_EXT = ['.docx'];
 const EXCEL_EXT = ['.xlsx', '.xls', '.csv', '.xlsm'];
@@ -32,8 +33,8 @@ async function belgeOku(filePath) {
       return { type: 'word', path: filePath, html: doc.html, xml: doc.xml, numbering: doc.numbering };
     }
     if (EXCEL_EXT.includes(ext)) {
-      const sheets = await readExcel(filePath);
-      return { type: 'excel', path: filePath, sheets };
+      const { sheets, connections } = await readExcel(filePath);
+      return { type: 'excel', path: filePath, sheets, connections };
     }
     return { error: 'Desteklenmeyen dosya türü: ' + ext };
   } catch (e) {
@@ -127,6 +128,16 @@ function buildMenu() {
       ],
     },
     {
+      label: 'Veri',
+      submenu: [
+        { label: 'Tümünü Güncelle', accelerator: 'CmdOrCtrl+Alt+F5', click: () => send('menu', 'refresh-all') },
+        { label: 'Seçili Sorguyu Güncelle', accelerator: 'Alt+F5', click: () => send('menu', 'refresh-current') },
+        { type: 'separator' },
+        { label: 'Yeni SQL Server Sorgusu...', click: () => send('menu', 'new-query') },
+        { label: 'Sorguları ve Bağlantıları Yönet...', click: () => send('menu', 'manage-queries') },
+      ],
+    },
+    {
       label: 'Görünüm',
       submenu: [
         { label: 'Yakınlaştır', accelerator: 'CmdOrCtrl+=', click: () => send('menu', 'zoom-in') },
@@ -182,12 +193,30 @@ ipcMain.handle('save-file', async (evt, payload) => {
     } else {
       const lower = filePath.toLowerCase();
       if (!/\.(xlsx|xls|csv)$/.test(lower)) filePath += '.xlsx';
-      await writeExcel(filePath, payload.sheets);
+      await writeExcel(filePath, payload.sheets, payload.connections || []);
     }
     return { path: filePath };
   } catch (e) {
     return { error: 'Kaydedilemedi: ' + e.message };
   }
+});
+
+// ---------- SQL Server ----------
+// Parolalar yalnızca istekle gelir; ana süreçte saklanmaz.
+ipcMain.handle('sql-run', (_evt, conn, opts) => sql.runQuery(conn, opts || {}));
+ipcMain.handle('sql-test', (_evt, conn) => sql.testConnection(conn));
+ipcMain.handle('sql-tables', (_evt, conn) => sql.listTables(conn));
+
+ipcMain.handle('message', async (evt, opts) => {
+  const { response } = await dialog.showMessageBox(pencere(evt), {
+    type: opts.type || 'info',
+    buttons: opts.buttons || ['Tamam'],
+    defaultId: 0,
+    cancelId: opts.cancelId ?? (opts.buttons ? opts.buttons.length - 1 : 0),
+    message: opts.message || '',
+    detail: opts.detail || undefined,
+  });
+  return response;
 });
 
 ipcMain.handle('confirm', async (evt, message) => {
