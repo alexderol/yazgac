@@ -53,7 +53,7 @@ const state = {
   mode: 'start',       // 'start' | 'word' | 'excel'
   path: null,
   dirty: false,
-  sheets: [],          // excel: [{name, data, colW, rowH, fmt, queries}]
+  sheets: [],          // excel: [{name, data, colW, rowH, fmt, queries, validations}]
   connections: [],     // excel: SQL Server bağlantıları (sorgular sayfalarda)
   activeSheet: 0,
   sel: { r: 0, c: 0 }, // etkin hücre (çoklu seçimin çapası)
@@ -272,7 +272,7 @@ function applyZoom() {
   grid.style.zoom = state.zoom.excel;
   document.querySelectorAll('#word .zoom-label').forEach((b) => { b.textContent = `${Math.round(state.zoom.word * 100)}%`; });
   document.querySelectorAll('#excel .zoom-label').forEach((b) => { b.textContent = `${Math.round(state.zoom.excel * 100)}%`; });
-  if (state.mode === 'excel') positionFillHandle();
+  if (state.mode === 'excel') { positionFillHandle(); positionDvArrow(); }
 }
 
 function setZoom(z) {
@@ -1131,6 +1131,7 @@ function loadSheets(sheets) {
     rowH: toNumMap(s.rowHeights),
     fmt: { ...(s.fmt || {}) },
     queries: (s.queries || []).map((q) => ({ ...q, ref: q.ref ? { ...q.ref } : null })),
+    validations: (s.validations || []).filter((v) => v && v.ref).map((v) => ({ ...v, ref: { ...v.ref } })),
   }));
   state.activeSheet = 0;
   state.sel = { r: 0, c: 0 };
@@ -1801,6 +1802,7 @@ function renderGridOnly() {
 
   const tbody = document.createElement('tbody');
   const qrefs = sheetQueries(sheet()).filter((q) => q.ref).map((q) => ({ ...q.ref, h: q.headers }));
+  const dvrefs = sheetValidations(sheet()).filter((v) => isListValidation(v)).map((v) => v.ref);
   for (let r = 0; r < rows; r++) {
     const tr = document.createElement('tr');
     tr.style.height = `${rowHeight(r)}px`;
@@ -1823,6 +1825,7 @@ function renderGridOnly() {
         const g = qrefs.find((x) => r >= x.r1 && r <= x.r2 && c >= x.c1 && c <= x.c2);
         if (g) { td.classList.add('qry'); if (g.h && r === g.r1) td.classList.add('qry-head'); }
       }
+      if (dvrefs.length && dvrefs.some((x) => r >= x.r1 && r <= x.r2 && c >= x.c1 && c <= x.c2)) td.classList.add('dv');
       tr.appendChild(td);
     }
     tbody.appendChild(tr);
@@ -1886,7 +1889,7 @@ gridWrap.addEventListener('scroll', () => {
   if (grow) renderGridOnly();
 });
 
-window.addEventListener('resize', () => { ensureFilled(); positionFillHandle(); });
+window.addEventListener('resize', () => { ensureFilled(); positionFillHandle(); positionDvArrow(); });
 document.addEventListener('mouseup', endOpGroup);
 
 function renderTabs() {
@@ -1977,12 +1980,13 @@ function highlightSel() {
   updateStats();
   if (document.activeElement !== formulaInput) formulaInput.value = getCell(r, c);
   positionFillHandle();
+  positionDvArrow();
   refreshXlToolbar();
 }
 
 // Doldurma tutamacını seçimin sağ alt köşesine yerleştir
 function positionFillHandle() {
-  if (state.mode !== 'excel') { fillHandle.classList.add('hidden'); return; }
+  if (state.mode !== 'excel') { fillHandle.classList.add('hidden'); dvArrow.classList.add('hidden'); return; }
   const g = selRange();
   const td = cellEl(g.r2, g.c2);
   if (!td) { fillHandle.classList.add('hidden'); return; }
@@ -2568,6 +2572,7 @@ grid.addEventListener('focusin', (e) => {
   const r = Number(td.dataset.r), c = Number(td.dataset.c);
   if (state.sel.r !== r || state.sel.c !== c) { editing = false; }
   state.sel = { r, c };
+  rememberDvValue(r, c);
   highlightSel();
 });
 
@@ -2576,6 +2581,7 @@ grid.addEventListener('focusout', (e) => {
   const td = e.target.closest('td');
   if (!td) return;
   const r = Number(td.dataset.r), c = Number(td.dataset.c);
+  enforceValidation(r, c);
   renderCellContent(td, r, c);
   if (calcDirty) recalcAll();
 });
@@ -2599,6 +2605,7 @@ grid.addEventListener('keydown', (e) => {
     return;
   }
   if (e.altKey && (e.key === '=' || e.key === '+')) { e.preventDefault(); autoFunc('SUM'); return; }
+  if (e.altKey && e.key === 'ArrowDown') { e.preventDefault(); if (!openDropdown(r, c)) showStatus('Bu hücrede açılır liste yok. Sağ tık > Açılır liste ekle…', 2500); return; }
   if (ctrl && !e.shiftKey && !e.altKey) {
     const k = e.key.toLowerCase();
     if (k === 'b') { e.preventDefault(); toggleFmt('b'); return; }
@@ -2946,15 +2953,18 @@ formulaInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); selectCell(state.sel.r + 1, state.sel.c); }
   if (e.key === 'Escape') { selectCell(state.sel.r, state.sel.c); }
 });
-formulaInput.addEventListener('blur', () => { if (calcDirty) recalcAll(); refreshCell(state.sel.r, state.sel.c); });
+formulaInput.addEventListener('focus', () => rememberDvValue(state.sel.r, state.sel.c));
+formulaInput.addEventListener('blur', () => { enforceValidation(state.sel.r, state.sel.c); if (calcDirty) recalcAll(); refreshCell(state.sel.r, state.sel.c); });
 
 // ===================== Açılır menü / bağlam menüsü =====================
 
 let menuOwner = null;
 
-function showMenu(items, x, y, owner = null) {
+function showMenu(items, x, y, owner = null, opts = {}) {
   hidePalette();
   menuEl.innerHTML = '';
+  menuEl.style.minWidth = opts.minWidth ? `${opts.minWidth}px` : '';
+  menuEl.classList.toggle('dv-menu', !!opts.list);
   items.forEach((it) => {
     if (it.sep) { const s = document.createElement('div'); s.className = 'menu-sep'; menuEl.appendChild(s); return; }
     const d = document.createElement('div');
@@ -2973,7 +2983,36 @@ function showMenu(items, x, y, owner = null) {
   const rc = menuEl.getBoundingClientRect();
   menuEl.style.left = `${Math.max(4, Math.min(x, window.innerWidth - rc.width - 4))}px`;
   menuEl.style.top = `${Math.max(4, Math.min(y, window.innerHeight - rc.height - 4))}px`;
+  if (opts.focus != null) menuFocus(opts.focus);
 }
+
+// Menüde klavyeyle gezinme (ok tuşları, Enter; açılır listede harfe göre atlama)
+function menuFocus(idx) {
+  const items = [...menuEl.querySelectorAll('.menu-item:not(.disabled)')];
+  items.forEach((d, i) => d.classList.toggle('focus', i === idx));
+  if (items[idx]) items[idx].scrollIntoView({ block: 'nearest' });
+}
+document.addEventListener('keydown', (e) => {
+  if (menuEl.classList.contains('hidden')) return;
+  const items = [...menuEl.querySelectorAll('.menu-item:not(.disabled)')];
+  if (!items.length) return;
+  const cur = items.findIndex((d) => d.classList.contains('focus'));
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault(); e.stopPropagation();
+    menuFocus((cur + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
+  } else if ((e.key === 'Enter' || (e.key === ' ' && menuEl.classList.contains('dv-menu'))) && cur >= 0) {
+    e.preventDefault(); e.stopPropagation();
+    items[cur].click();
+  } else if (e.key === 'Tab') hideMenu();
+  else if (menuEl.classList.contains('dv-menu') && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault(); e.stopPropagation();
+    const k = e.key.toLocaleLowerCase('tr');
+    const starts = (d) => d.textContent.toLocaleLowerCase('tr').startsWith(k);
+    let j = items.findIndex((d, i) => i > cur && starts(d));
+    if (j < 0) j = items.findIndex(starts);
+    if (j >= 0) menuFocus(j);
+  }
+}, true);
 
 function hideMenu() {
   menuEl.classList.add('hidden');
@@ -2986,7 +3025,7 @@ document.addEventListener('mousedown', (e) => {
   const palOpen = !paletteEl.classList.contains('hidden');
   if (!menuOpen && !palOpen) return;
   if (menuEl.contains(e.target) || paletteEl.contains(e.target)) return;
-  const btn = e.target.closest('[data-xl-menu], [data-wmenu], #wColor, #wFill, #xlColor, #xlFill');
+  const btn = e.target.closest('[data-xl-menu], [data-wmenu], #wColor, #wFill, #xlColor, #xlFill, #dvArrow');
   const owner = btn ? (btn.dataset.xlMenu || btn.dataset.wmenu || btn.id) : null;
   const openOwner = menuOpen ? menuOwner : paletteOwner;
   popupSuppress = owner && owner === openOwner ? owner : null;
@@ -3086,6 +3125,11 @@ function cellItems(r, c) {
     { label: 'Sorguyu düzenle…', action: () => openQueryDialog(q, state.activeSheet) },
     { sep: true },
   ] : [];
+  const dv = validationAt(r, c);
+  if (isListValidation(dv)) items.push({ label: 'Listeden seç…', hint: 'Alt+↓', action: () => openDropdown(r, c) });
+  items.push({ label: isListValidation(dv) ? 'Açılır listeyi düzenle…' : 'Açılır liste ekle…', action: () => openValidationDialog() });
+  if (dv) items.push({ label: 'Açılır listeyi kaldır', action: () => removeValidation() });
+  items.push({ sep: true });
   items.push(
     { label: 'Kes', hint: 'Ctrl+X', action: async () => { const t = copySelection(true); if (t !== null) { await writeClipboard(t); clearRange(); } } },
     { label: 'Kopyala', hint: 'Ctrl+C', action: async () => { const t = copySelection(false); if (t !== null) await writeClipboard(t); } },
@@ -3172,7 +3216,7 @@ async function excelAction(action) {
       beginOp();
       let n = state.sheets.length + 1;
       while (state.sheets.some((s) => s.name === `Sayfa${n}`)) n++;
-      state.sheets.push({ name: `Sayfa${n}`, data: [], colW: {}, rowH: {}, fmt: {}, queries: [] });
+      state.sheets.push({ name: `Sayfa${n}`, data: [], colW: {}, rowH: {}, fmt: {}, queries: [], validations: [] });
       state.activeSheet = state.sheets.length - 1;
       state.sel = { r: 0, c: 0 };
       state.range = null;
@@ -3198,6 +3242,9 @@ async function excelAction(action) {
       break;
     case 'clear-fmt':
       clearFmtSel();
+      break;
+    case 'dropdown':
+      openValidationDialog();
       break;
     case 'undo':
       xlUndo();
@@ -3237,11 +3284,279 @@ function trimmedSheets() {
       if (typeof res === 'number' || typeof res === 'string' || typeof res === 'boolean') calc[fmtKey(r, c)] = res;
     }));
     const queries = sheetQueries(s).filter((q) => q.ref).map((q) => ({ ...q, ref: { ...q.ref } }));
-    return { name: s.name, data: rows.slice(0, end), colWidths, rowHeights, fmt, calc, queries };
+    const validations = sheetValidations(s).filter((v) => v.ref && v.ref.r1 < MAX_ROWS && v.ref.c1 < MAX_COLS)
+      .map((v) => ({ ...v, ref: { ...v.ref, r2: Math.min(v.ref.r2, MAX_ROWS - 1), c2: Math.min(v.ref.c2, MAX_COLS - 1) } }));
+    return { name: s.name, data: rows.slice(0, end), colWidths, rowHeights, fmt, calc, queries, validations };
   });
   state.activeSheet = saveIdx;
   calcCache.clear();
   return out;
+}
+
+// ===================== Veri doğrulama: açılır liste =====================
+// sheet.validations: [{ ref:{r1,c1,r2,c2}, type:'list', items:[...] | range:'Sayfa2!A1:A5', allowBlank, strict, raw? }]
+// `raw` olanlar Excel'in diğer doğrulama türleridir (sayı, tarih…): gösterilmez, dosyaya olduğu gibi geri yazılır.
+
+const dvDlg = $('#dvDlg');
+const dvArrow = $('#dvArrow');
+const dvEl = {
+  title: $('#dvTitle'), ref: $('#dvRef'), kind: $('#dvKind'), items: $('#dvItems'), range: $('#dvRange'),
+  blank: $('#dvBlank'), strict: $('#dvStrict'), remove: $('#dvRemove'), preview: $('#dvPreview'), form: $('#dvForm'),
+};
+let dvEditing = null; // diyalogda düzenlenen mevcut doğrulama
+let dvPrev = null;    // odaklanılan liste hücresinin önceki değeri { r, c, v }
+
+function sheetValidations(sh) { if (!sh.validations) sh.validations = []; return sh.validations; }
+function isListValidation(v) { return !!v && v.type === 'list' && !v.raw && !!v.ref; }
+function validationAt(r, c, sheetIdx = state.activeSheet) {
+  return sheetValidations(state.sheets[sheetIdx]).find((v) => v.ref && r >= v.ref.r1 && r <= v.ref.r2 && c >= v.ref.c1 && c <= v.ref.c2) || null;
+}
+function rectsIntersect(a, b) { return a.r1 <= b.r2 && b.r1 <= a.r2 && a.c1 <= b.c2 && b.c1 <= a.c2; }
+function selectionHasValidation() {
+  const g = selRange();
+  return sheetValidations(sheet()).some((v) => v.ref && rectsIntersect(v.ref, g));
+}
+// a − b (kesişiyorlarsa): kalan parçalar (en çok 4 dikdörtgen)
+function subtractRect(a, b) {
+  if (!rectsIntersect(a, b)) return [a];
+  const out = [];
+  if (a.r1 < b.r1) out.push({ r1: a.r1, c1: a.c1, r2: b.r1 - 1, c2: a.c2 });
+  if (a.r2 > b.r2) out.push({ r1: b.r2 + 1, c1: a.c1, r2: a.r2, c2: a.c2 });
+  const r1 = Math.max(a.r1, b.r1), r2 = Math.min(a.r2, b.r2);
+  if (a.c1 < b.c1) out.push({ r1, c1: a.c1, r2, c2: b.c1 - 1 });
+  if (a.c2 > b.c2) out.push({ r1, c1: b.c2 + 1, r2, c2: a.c2 });
+  return out;
+}
+
+const quoteSheetName = (n) => (/^[A-Za-z_][\w.]*$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
+
+// "Sayfa2!A1:B5" / "'Liste Sayfası'!A1" / "=A1:A9" / "$A$1" => { sheetIdx, r1, c1, r2, c2 } ya da null
+function parseRangeRef(s, baseSheet = state.activeSheet) {
+  const m = /^\s*=?\s*(?:(?:'((?:[^']|'')+)'|([^'!:]+))!)?(\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?)\s*$/.exec(s || '');
+  if (!m) return null;
+  let sheetIdx = baseSheet;
+  const name = m[1] ? m[1].replace(/''/g, "'") : m[2] ? m[2].trim() : null;
+  if (name !== null) {
+    sheetIdx = state.sheets.findIndex((x) => x.name.toLocaleLowerCase('tr') === name.toLocaleLowerCase('tr'));
+    if (sheetIdx < 0) return null;
+  }
+  const parts = m[3].replace(/\$/g, '').split(':');
+  const a = parseCellRef(parts[0]), b = parts[1] ? parseCellRef(parts[1]) : a;
+  if (!a || !b) return null;
+  return { sheetIdx, r1: Math.min(a.r, b.r), c1: Math.min(a.c, b.c), r2: Math.max(a.r, b.r), c2: Math.max(a.c, b.c) };
+}
+function rangeRefText(g, baseSheet = state.activeSheet) {
+  return (g.sheetIdx !== baseSheet ? `${quoteSheetName(state.sheets[g.sheetIdx].name)}!` : '') + refText(g);
+}
+
+// Listenin seçenekleri: yazılan değerler ya da aralıktaki hesaplanmış değerler (boşlar atılır, tekrarlar tek)
+function validationOptions(v) {
+  if (!v || v.type !== 'list' || v.raw) return [];
+  let vals = [];
+  if (v.range) {
+    const g = parseRangeRef(v.range);
+    if (!g || rangeSize(g) > MAX_OP_CELLS) return [];
+    const saved = state.activeSheet;
+    if (g.sheetIdx !== saved) { state.activeSheet = g.sheetIdx; calcCache.clear(); }
+    try {
+      for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) {
+        const raw = getCell(r, c);
+        vals.push(isFormula(raw) ? formatValue(calcValue(r, c)) : raw);
+      }
+    } finally { if (g.sheetIdx !== saved) { state.activeSheet = saved; calcCache.clear(); } }
+  } else vals = v.items || [];
+  const seen = new Set(), out = [];
+  vals.forEach((x) => { const t = String(x ?? '').trim(); if (t !== '' && !seen.has(t)) { seen.add(t); out.push(t); } });
+  return out;
+}
+
+// Etkin hücrenin sağındaki ▾ düğmesi
+function positionDvArrow() {
+  if (state.mode !== 'excel' || isMulti() || !dvArrow) { if (dvArrow) dvArrow.classList.add('hidden'); return; }
+  const { r, c } = state.sel;
+  const td = cellEl(r, c);
+  if (!td || !isListValidation(validationAt(r, c))) { dvArrow.classList.add('hidden'); return; }
+  const tr = td.getBoundingClientRect(), wr = gridWrap.getBoundingClientRect();
+  dvArrow.style.left = `${tr.right - wr.left + gridWrap.scrollLeft}px`;
+  dvArrow.style.top = `${tr.top - wr.top + gridWrap.scrollTop}px`;
+  dvArrow.style.height = `${Math.max(16, tr.height)}px`;
+  dvArrow.classList.remove('hidden');
+}
+dvArrow.addEventListener('mousedown', (e) => e.preventDefault()); // hücre odağı kalsın
+dvArrow.addEventListener('click', () => { if (popupSuppress === 'dvArrow') { popupSuppress = null; return; } openDropdown(); });
+
+function openDropdown(r = state.sel.r, c = state.sel.c) {
+  const v = validationAt(r, c);
+  if (!isListValidation(v)) return false;
+  const opts = validationOptions(v);
+  const cur = getCell(r, c);
+  const td = cellEl(r, c);
+  const rc = td ? td.getBoundingClientRect() : { left: 100, bottom: 100, width: 120 };
+  const MAX_SHOW = 300;
+  const items = opts.slice(0, MAX_SHOW).map((o) => ({ label: o, hint: o === cur ? '✓' : '', action: () => pickOption(r, c, o) }));
+  if (!items.length) items.push({ label: 'Liste boş', hint: v.range || '', disabled: true, action: () => {} });
+  if (opts.length > MAX_SHOW) items.push({ label: `… ${opts.length - MAX_SHOW} seçenek daha`, disabled: true, action: () => {} });
+  items.push({ sep: true });
+  if (cur !== '') items.push({ label: 'Temizle', action: () => pickOption(r, c, '') });
+  items.push({ label: 'Listeyi düzenle…', action: () => openValidationDialog(v) });
+  let focus = opts.findIndex((o) => o === cur);
+  if (focus < 0) focus = 0;
+  showMenu(items, rc.left, rc.bottom + 1, 'dvArrow', { list: true, minWidth: Math.min(420, Math.max(140, rc.width + 24)), focus });
+  return true;
+}
+
+function pickOption(r, c, o) {
+  dvPrev = null;
+  const td = cellEl(r, c);
+  if (td && td === document.activeElement && td.textContent !== o) td.textContent = o;
+  setCell(r, c, o);
+  endOpGroup();
+  editing = false;
+  refreshCell(r, c);
+  recalcAll();
+  selectCell(r, c);
+}
+
+// Liste dışı değer girişini engelleme: hücreye girilince önceki değer saklanır, çıkışta denetlenir
+function rememberDvValue(r, c) {
+  const v = validationAt(r, c);
+  dvPrev = isListValidation(v) && v.strict !== false ? { r, c, v: getCell(r, c) } : null;
+}
+function enforceValidation(r, c) {
+  if (!dvPrev || dvPrev.r !== r || dvPrev.c !== c) return;
+  const prev = dvPrev; dvPrev = null;
+  const v = validationAt(r, c);
+  if (!isListValidation(v) || v.strict === false) return;
+  const val = getCell(r, c);
+  if (val === '' || val === prev.v) return;
+  const shown = isFormula(val) ? formatValue(calcValue(r, c)) : val;
+  const opts = validationOptions(v);
+  const key = (s) => String(s).trim().toLocaleLowerCase('tr');
+  if (opts.some((o) => key(o) === key(shown))) return;
+  const data = currentData();
+  if (data[r]) { data[r][c] = prev.v; invalidateCalc(); }
+  refreshCell(r, c);
+  recalcAll();
+  if (state.sel.r === r && state.sel.c === c && document.activeElement !== formulaInput) formulaInput.value = prev.v;
+  const list = opts.slice(0, 6).join(', ') + (opts.length > 6 ? '…' : '');
+  showStatus(`"${shown}" listede yok; ${refText({ r1: r, c1: c, r2: r, c2: c })} önceki değerine döndü. Seçenekler: ${list || '(boş)'}`, 5000);
+}
+
+// ---- Diyalog ----
+
+function dvUpdateKind() {
+  const range = dvEl.kind.value === 'range';
+  dvDlg.classList.toggle('kind-range', range);
+  dvUpdatePreview();
+}
+function dvItemsFromText(text) {
+  const parts = /[;\n]/.test(text) ? text.split(/[;\n]/) : text.split(',');
+  const seen = new Set(), out = [];
+  parts.forEach((p) => { const t = p.trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } });
+  return out;
+}
+function dvFromDialog() {
+  const v = { type: 'list', allowBlank: dvEl.blank.checked, strict: dvEl.strict.checked };
+  if (dvEl.kind.value === 'range') {
+    const g = parseRangeRef(dvEl.range.value);
+    if (!g) return { error: 'Kaynak aralığı anlaşılmadı. Örnek: A1:A20 ya da Sayfa2!A1:A20' };
+    if (rangeSize(g) > MAX_OP_CELLS) return { error: 'Kaynak aralığı çok büyük' };
+    v.range = rangeRefText(g);
+  } else {
+    v.items = dvItemsFromText(dvEl.items.value);
+    if (!v.items.length) return { error: 'En az bir liste değeri yazın (noktalı virgülle ayırın)' };
+    const joined = v.items.join(',');
+    if (joined.length > 255) return { error: `Liste çok uzun (${joined.length} karakter; Excel sınırı 255). Değerleri bir hücre aralığına yazıp "Hücre aralığından al" seçin.` };
+  }
+  return { v };
+}
+function dvUpdatePreview() {
+  const res = dvFromDialog();
+  if (res.error) { dvEl.preview.textContent = res.error; dvEl.preview.className = 'hint err'; return; }
+  const opts = validationOptions(res.v);
+  dvEl.preview.className = 'hint';
+  dvEl.preview.textContent = opts.length ? `${opts.length} seçenek: ${opts.slice(0, 8).join(' · ')}${opts.length > 8 ? ' · …' : ''}` : 'Aralıkta henüz değer yok (boş hücreler atlanır)';
+}
+
+function openValidationDialog(existing = null) {
+  hidePopups();
+  const g = selRange();
+  const v = existing || validationAt(state.sel.r, state.sel.c);
+  dvEditing = isListValidation(v) ? v : null;
+  dvEl.title.textContent = dvEditing ? 'Açılır listeyi düzenle' : 'Açılır liste ekle';
+  dvEl.ref.value = refText(dvEditing && !isMulti() ? dvEditing.ref : g);
+  dvEl.kind.value = dvEditing && dvEditing.range ? 'range' : 'items';
+  dvEl.items.value = dvEditing && dvEditing.items ? dvEditing.items.join('; ') : '';
+  dvEl.range.value = dvEditing && dvEditing.range ? dvEditing.range : '';
+  dvEl.blank.checked = dvEditing ? dvEditing.allowBlank !== false : true;
+  dvEl.strict.checked = dvEditing ? dvEditing.strict !== false : true;
+  dvEl.remove.classList.toggle('hidden', !dvEditing);
+  dvUpdateKind();
+  dvDlg.returnValue = 'cancel';
+  dvDlg.showModal();
+  (dvEl.kind.value === 'range' ? dvEl.range : dvEl.items).focus();
+}
+
+dvEl.kind.addEventListener('change', dvUpdateKind);
+dvEl.items.addEventListener('input', dvUpdatePreview);
+dvEl.range.addEventListener('input', dvUpdatePreview);
+dvEl.form.addEventListener('submit', (e) => {
+  const btn = e.submitter;
+  if (!btn || btn.value !== 'ok') return;
+  const g = parseRangeRef(dvEl.ref.value);
+  if (!g || g.sheetIdx !== state.activeSheet) { e.preventDefault(); showStatus('Uygulanacak hücreler anlaşılmadı. Bu sayfadan bir aralık yazın, örnek: A2:A50', 4000); dvEl.ref.focus(); return; }
+  if (rangeSize(g) > 200000) { e.preventDefault(); showStatus('Alan çok büyük', 3000); return; }
+  const res = dvFromDialog();
+  if (res.error) { e.preventDefault(); showStatus(res.error, 4000); return; }
+  if (res.v.range) {
+    const src = parseRangeRef(res.v.range);
+    if (src.sheetIdx === g.sheetIdx && rectsIntersect(src, g)) { e.preventDefault(); showStatus('Kaynak aralığı, listenin uygulandığı hücrelerle çakışıyor', 4000); return; }
+  }
+  applyValidation({ ...res.v, ref: { r1: g.r1, c1: g.c1, r2: g.r2, c2: g.c2 } }, dvEditing);
+});
+dvDlg.addEventListener('close', () => {
+  if (dvDlg.returnValue === 'remove' && dvEditing) applyValidation(null, dvEditing);
+  dvEditing = null;
+  selectCell(state.sel.r, state.sel.c);
+});
+
+// v: yeni doğrulama (null => yalnızca kaldır); replace: yerine geçtiği mevcut doğrulama
+function applyValidation(v, replace = null) {
+  beginOp();
+  const sh = sheet();
+  const next = [];
+  sheetValidations(sh).forEach((o) => {
+    if (o === replace) return;
+    if (!v || !o.ref || !rectsIntersect(o.ref, v.ref)) { next.push(o); return; }
+    subtractRect(o.ref, v.ref).forEach((piece) => next.push({ ...o, ref: piece }));
+  });
+  if (v) next.push(v);
+  sh.validations = next;
+  endOpGroup();
+  setDirty(true);
+  renderGrid();
+  if (v) {
+    setRange(v.ref, { r: v.ref.r1, c: v.ref.c1 });
+    showStatus(`Açılır liste uygulandı: ${refText(v.ref)}`, 2000);
+  }
+}
+
+// Seçimdeki tüm doğrulamaları kaldır
+function removeValidation(g = selRange()) {
+  if (!selectionHasValidation()) { showStatus('Seçimde açılır liste yok', 1500); return; }
+  beginOp();
+  const sh = sheet();
+  const next = [];
+  sheetValidations(sh).forEach((o) => {
+    if (!o.ref || !rectsIntersect(o.ref, g)) { next.push(o); return; }
+    subtractRect(o.ref, g).forEach((piece) => next.push({ ...o, ref: piece }));
+  });
+  sh.validations = next;
+  endOpGroup();
+  setDirty(true);
+  renderGrid();
+  highlightSel();
+  showStatus(`Açılır liste kaldırıldı: ${refText(g)}`, 1500);
 }
 
 // ===================== SQL Server verisi (bağlantılar ve sorgu tabloları) =====================
@@ -3277,10 +3592,15 @@ function parseCellRef(s) {
 }
 function connLabel(c) { return `${c.server || '?'}${c.database ? ' / ' + c.database : ''}`; }
 
-// Satır / sütun ekleme-silme sonrası sorgu aralıklarını kaydır (n<0: silme)
+// Satır / sütun ekleme-silme sonrası sorgu ve açılır liste aralıklarını kaydır (n<0: silme)
 function shiftQueries(sh, axis, at, n) {
+  shiftRefs(sheetQueries(sh), axis, at, n);
+  shiftRefs(sheetValidations(sh), axis, at, n);
+  sh.validations = sheetValidations(sh).filter((v) => v.ref);
+}
+function shiftRefs(list, axis, at, n) {
   const [k1, k2] = axis === 'r' ? ['r1', 'r2'] : ['c1', 'c2'];
-  sheetQueries(sh).forEach((q) => {
+  list.forEach((q) => {
     if (!q.ref) return;
     let s = q.ref[k1], e = q.ref[k2];
     if (n > 0) {
@@ -3466,7 +3786,12 @@ function scheduleAutoRefresh() {
 
 function dataMenuItems() {
   const all = allQueries();
-  const items = [{ label: 'Tümünü güncelle', hint: 'Ctrl+Alt+F5', disabled: !all.length, action: () => refreshAll() }];
+  const items = [
+    { label: 'Açılır liste (veri doğrulama)…', hint: 'seçili hücreler', action: () => openValidationDialog() },
+    { label: 'Açılır listeyi kaldır', disabled: !selectionHasValidation(), action: () => removeValidation() },
+    { sep: true },
+    { label: 'Tümünü güncelle', hint: 'Ctrl+Alt+F5', disabled: !all.length, action: () => refreshAll() },
+  ];
   if (all.length) {
     items.push({ sep: true });
     all.slice(0, 12).forEach(({ q, sheetIdx }) => {
@@ -3824,6 +4149,7 @@ function handleAction(action) {
     case 'refresh-current': return needExcel() && refreshCurrent();
     case 'new-query': return needExcel() && openQueryDialog(null, state.activeSheet);
     case 'manage-queries': return needExcel() && openQueriesDialog();
+    case 'dropdown': return needExcel() && openValidationDialog();
     default: return undefined;
   }
 }

@@ -36,6 +36,88 @@ function dateText(d) {
   return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
 }
 
+// ---------- Veri doğrulama (açılır liste) ----------
+// Yazgaç modeli: { ref: {r1,c1,r2,c2}, type: 'list', items: [...] | range: 'Sayfa2!A1:A5', allowBlank, strict }
+// Diğer doğrulama türleri (sayı, tarih vb.) `raw` ile olduğu gibi korunur.
+
+const quoteSheet = (n) => (/^[A-Za-z_][\w.]*$/.test(n) ? n : `'${String(n).replace(/'/g, "''")}'`);
+
+// "Sayfa2!$A$1:$B$9" => { sheet: 'Sayfa2' | null, r1, c1, r2, c2 }
+function parseRangeFormula(f) {
+  const m = /^\s*(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?\s*$/.exec(f || '');
+  if (!m) return null;
+  const sheet = m[1] ? m[1].replace(/''/g, "'") : m[2] ? m[2].trim() : null;
+  const g = veri.parseRef(`${m[3]}${m[4]}${m[5] ? ':' + m[5] + m[6] : ''}`);
+  return g ? { sheet, ...g } : null;
+}
+
+// Excel'in liste değerlerini çözer: "a,b,c" => items; $A$1:$A$5 => range metni
+function validationFromExcel(dv, sheetName) {
+  // OOXML'de öznitelik yoksa her ikisi de kapalı sayılır
+  const out = { allowBlank: dv.allowBlank === true, strict: dv.showErrorMessage === true };
+  if (dv.prompt) out.prompt = dv.prompt;
+  if (dv.type !== 'list' || !dv.formulae || !dv.formulae.length) return { ...out, raw: dv };
+  const f = String(dv.formulae[0] || '').trim();
+  if (/^".*"$/s.test(f)) {
+    return { ...out, type: 'list', items: f.slice(1, -1).split(',').map((x) => x.trim()).filter((x) => x !== '') };
+  }
+  const g = parseRangeFormula(f);
+  if (!g) return { ...out, raw: dv }; // adlandırılmış aralık, INDIRECT vb.
+  const sheet = g.sheet && g.sheet !== sheetName ? `${quoteSheet(g.sheet)}!` : '';
+  return { ...out, type: 'list', range: `${sheet}${veri.refText(g)}` };
+}
+
+// ExcelJS hücre bazlı modelini (aynı nesneyi paylaşan hücreler) dikdörtgen alanlara toplar
+function readValidations(ws) {
+  const model = (ws.dataValidations && ws.dataValidations.model) || {};
+  const groups = new Map(); // doğrulama nesnesi => Set("r,c")
+  Object.entries(model).forEach(([addr, dv]) => {
+    if (!dv) return;
+    const g = veri.parseRef(addr);
+    if (!g) return;
+    if (!groups.has(dv)) groups.set(dv, new Set());
+    const set = groups.get(dv);
+    for (let r = g.r1; r <= g.r2; r++) for (let c = g.c1; c <= g.c2; c++) set.add(`${r},${c}`);
+  });
+  const out = [];
+  groups.forEach((set, dv) => {
+    const base = validationFromExcel(dv, ws.name);
+    while (set.size) {
+      let top = null;
+      set.forEach((k) => { const [r, c] = k.split(',').map(Number); if (!top || r < top.r || (r === top.r && c < top.c)) top = { r, c }; });
+      let h = 1;
+      while (set.has(`${top.r + h},${top.c}`)) h++;
+      let w = 1;
+      const colFull = (cc) => { for (let i = 0; i < h; i++) if (!set.has(`${top.r + i},${cc}`)) return false; return true; };
+      while (colFull(top.c + w)) w++;
+      for (let i = 0; i < h; i++) for (let j = 0; j < w; j++) set.delete(`${top.r + i},${top.c + j}`);
+      out.push({ ...base, ref: { r1: top.r, c1: top.c, r2: top.r + h - 1, c2: top.c + w - 1 } });
+    }
+  });
+  return out;
+}
+
+// Yazgaç doğrulamasını ExcelJS modeline çevirir (null => yazılmaz)
+function validationToExcel(v, sheetName) {
+  if (v.raw) return v.raw;
+  if (v.type !== 'list') return null;
+  let formula;
+  if (v.range) {
+    const g = parseRangeFormula(v.range);
+    if (!g) return null;
+    const sheet = g.sheet && g.sheet !== sheetName ? `${quoteSheet(g.sheet)}!` : '';
+    formula = `${sheet}$${veri.colName(g.c1)}$${g.r1 + 1}:$${veri.colName(g.c2)}$${g.r2 + 1}`;
+  } else {
+    const items = (v.items || []).map((x) => String(x).replace(/[",]/g, ' ').trim()).filter(Boolean);
+    if (!items.length) return null;
+    formula = `"${items.join(',').slice(0, 255)}"`; // Excel sınırı: 255 karakter
+  }
+  const dv = { type: 'list', allowBlank: v.allowBlank !== false, formulae: [formula] };
+  if (v.strict !== false) { dv.showErrorMessage = true; dv.errorStyle = 'stop'; dv.errorTitle = 'Geçersiz değer'; dv.error = 'Lütfen listedeki değerlerden birini seçin.'; }
+  if (v.prompt) { dv.showInputMessage = true; dv.prompt = v.prompt; }
+  return dv;
+}
+
 // ---------- Excel okuma ----------
 
 function scalarText(v) {
@@ -130,7 +212,9 @@ async function readXlsx(filePath) {
     ws.eachRow({ includeEmpty: true }, (row, rn) => {
       if (row.height && !row.hidden) rowHeights[rn - 1] = Math.round(row.height * 96 / 72);
     });
-    sheets.push({ name: ws.name, data, colWidths, rowHeights, fmt, queries: [] });
+    let validations = [];
+    try { validations = readValidations(ws); } catch (e) { console.warn('Veri doğrulama okunamadı:', e.message); }
+    sheets.push({ name: ws.name, data, colWidths, rowHeights, fmt, queries: [], validations });
   });
   // Dış veri bağlantıları (SQL Server) ve sayfalardaki sorgu tabloları
   let connections = [];
@@ -180,7 +264,7 @@ function readLegacy(filePath) {
       const pt = row.hpt != null ? row.hpt : row.hpx;
       if (pt) rowHeights[i] = Math.round(pt * 96 / 72);
     });
-    return { name, data, colWidths, rowHeights, fmt: {}, queries: [] };
+    return { name, data, colWidths, rowHeights, fmt: {}, queries: [], validations: [] };
   });
 }
 
@@ -269,6 +353,11 @@ async function writeXlsx(filePath, sheets, connections = []) {
         const side = { style: 'thin', color: { argb: 'FF8A9099' } };
         cell.border = { top: side, left: side, bottom: side, right: side };
       }
+    });
+    (sheet.validations || []).forEach((v) => {
+      if (!v || !v.ref) return;
+      const dv = validationToExcel(v, safeName);
+      if (dv) ws.dataValidations.add(veri.refText(v.ref), dv);
     });
     Object.entries(sheet.colWidths || {}).forEach(([i, px]) => { if (px > 0) ws.getColumn(Number(i) + 1).width = Math.max(1, Math.round(((px - 5) / 7) * 100) / 100); });
     Object.entries(sheet.rowHeights || {}).forEach(([i, px]) => { if (px > 0) ws.getRow(Number(i) + 1).height = Math.round((px * 72 / 96) * 100) / 100; });

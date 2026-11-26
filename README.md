@@ -62,6 +62,12 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 - Excel'den kopyalanan çok hücreli veriyi yapıştırma
 - **Geri al / yinele:** araç çubuğundaki ↶ ↷ düğmeleri, Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) ya da Düzen menüsü; hücre yazma, silme, yapıştırma, doldurma, biçim, satır/sütun ekleme-silme-taşıma, genişlik/yükseklik, sayfa ekleme/silme/adlandırma ve bul-değiştir dahil son 60 işlem geri alınır (aynı hücrede yazmaya devam etmek tek adımdır)
 
+**Açılır liste / veri doğrulama (Excel)**
+- Hücrelere Excel'deki gibi **açılır liste** tanımlanır: araç çubuğundaki **☑ Liste**, **⟳ Veri ▾ > Açılır liste (veri doğrulama)…**, hücreye sağ tık ya da üst menüdeki **Veri**. Değerler elle yazılır (`Evet; Hayır; Belki`) ya da bir hücre aralığından alınır (`A1:A20`, `Sayfa2!A1:A20`; boş hücreler atlanır, tekrarlar tek gösterilir, formüllü hücrelerin sonucu kullanılır)
+- Listeli hücre seçilince sağında **▾** düğmesi çıkar; tıklayınca ya da **Alt+↓** ile liste açılır, ok tuşları / harf / Enter ile seçilir. Listeli hücrelerin sağ alt köşesinde küçük mavi işaret bulunur
+- **Liste dışı değeri engelle** açıkken elle yazılan liste dışı değer hücreden çıkınca geri alınır (büyük/küçük harf ayrımı yapılmaz); **Boş bırakılabilir** Excel'deki "Boşluğu yoksay" seçeneğidir
+- Excel'de tanımlanmış listeler dosyadan okunur, kaydedince `dataValidation` olarak geri yazılır; Excel'in diğer doğrulama türleri (sayı, tarih, özel) gösterilmez ama dosyada korunur. Liste alanı satır/sütun ekleme-silmeyle kayar; geri al / yinele kapsamındadır
+
 **SQL Server verisi (Excel)**
 - Excel'de **Veri > SQL Server'dan** (Power Query dahil) ya da eski **Dış Veri Al** ile oluşturulmuş dosyalar açılır; dosyadaki bağlantılar (`xl/connections.xml`), sorgu tabloları ve Power Query (DataMashup) tanımları okunur. Sorgu alanları ızgarada hafif mavi, başlık satırı mavi alt çizgiyle gösterilir
 - **⟳ Veri ▾** menüsü (ya da üst menüdeki **Veri**): **Tümünü güncelle** (Ctrl+Alt+F5), tek sorguyu güncelle (Alt+F5 ya da hücreye sağ tık), **Yeni SQL Server sorgusu…**, **Sorguları ve bağlantıları yönet…**
@@ -90,6 +96,7 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 | Ctrl+D / Ctrl+R | Aşağı / sağa doldur (Excel) |
 | Alt+F5 / Ctrl+Alt+F5 | Seçili sorguyu / tüm SQL sorgularını güncelle (Excel) |
 | Alt+= | Otomatik toplam (Excel) |
+| Alt+↓ | Hücrenin açılır listesini aç (Excel) |
 | F2 / çift tık | Formül hücresini düzenle (Excel) |
 | Tab | Tabloda sonraki hücre (Word) |
 | Ctrl++ / Ctrl+− / Ctrl+0 | Yakınlaştır / uzaklaştır / sıfırla (Ctrl+tekerlek de çalışır) |
@@ -101,6 +108,8 @@ Kaydı silmek için `kayit-kaldir.bat` (ya da Ayarlar > Yüklü uygulamalar > Ya
 Basit bir editördür: Word'de resim, sayfa düzeni, üstbilgi/altbilgi ve iç içe tablolar desteklenmez. Excel'de grafik, birleştirilmiş hücre ve sayı biçimi (para birimi, tarih vb.) yoktur; formül desteği yukarıdaki işlevlerle sınırlıdır (tanınmayan işlevler #AD? gösterir, ancak dosyada korunur ve Excel'de hesaplanır). "İnce" yazı yalnızca Light yüzü olan yazı tiplerinde (Calibri, Segoe UI) dosyaya yazılır. .xls ve .csv biçimlerinde hücre biçimleri kaydedilmez.
 
 SQL Server: yalnızca SQL Server bağlantıları desteklenir (OLAP küpleri, metin/web kaynakları ve ODBC DSN adları çözülmez; DSN'li dosyalarda sunucu adı elle girilir). Power Query sorgularından yalnızca `Sql.Database(...)` kaynağı, `Query="..."` ya da `Schema/Item` gezintisi çıkarılabilir; dönüşümler (filtre, birleştirme vb.) aktarılmaz, komut gerekirse elle düzenlenir. Sorgu sonucu tablo sınırıyla (5000 satır × 256 sütun) kırpılır. .xls / .csv olarak kaydedilince bağlantılar yazılmaz. Sorgu alanı satır/sütun ekleme-silmeyle kayar, sürükleyerek taşımada güncellenmez.
+
+Açılır liste: yalnızca liste türü doğrulama düzenlenir; adlandırılmış aralık ya da formül (`=DOLAYLI(...)`) kaynaklı listeler ve Excel'in giriş iletisi / hata iletisi metinleri düzenlenmez (dosyada korunur). Elle yazılan liste en çok 255 karakter olabilir (Excel sınırı); daha uzun listeler bir aralığa yazılmalıdır. Liste alanı kopyala-yapıştır ve doldurma tutamacıyla çoğalmaz, sürükleyerek satır/sütun taşımada güncellenmez. .xls / .csv olarak kaydedilince listeler yazılmaz.
 
 ## Dosyalar
 

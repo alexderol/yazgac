@@ -135,6 +135,8 @@ function buildMenu() {
         { type: 'separator' },
         { label: 'Yeni SQL Server Sorgusu...', click: () => send('menu', 'new-query') },
         { label: 'Sorguları ve Bağlantıları Yönet...', click: () => send('menu', 'manage-queries') },
+        { type: 'separator' },
+        { label: 'Açılır Liste (Veri Doğrulama)...', click: () => send('menu', 'dropdown') },
       ],
     },
     {

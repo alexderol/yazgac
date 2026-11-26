@@ -111,6 +111,7 @@
       <span class="sep"></span>
       <button data-xl-menu="sum" title="Otomatik toplam / ortalama / say (Alt+=)" class="sum-btn">Σ Toplam ▾</button>
       <button data-xl-menu="table" title="Seçili alana renkli tablo stili uygula">▦ Tablo ▾</button>
+      <button data-xl="dropdown" title="Seçili hücrelere açılır liste ekle / düzenle (veri doğrulama). Listeyi açmak için Alt+↓">☑ Liste</button>
       <span class="sep"></span>
       <button data-xl="clear-fmt" title="Seçili hücrelerin biçimini temizle">⌫ Biçim</button>
     </div>
@@ -121,6 +122,7 @@
     <div id="gridWrap" class="grid-wrap">
       <table id="grid"></table>
       <div id="fillHandle" class="fill-handle hidden" title="Sürükle: seriyi doldur · Çift tık: komşu sütun kadar doldur"></div>
+      <button id="dvArrow" class="dv-arrow hidden" type="button" tabindex="-1" title="Listeden seç (Alt+↓)">▾</button>
     </div>
     <div id="sheetTabs" class="sheet-tabs"></div>
   </section>
@@ -177,6 +179,32 @@
       <menu>
         <button value="ok" class="primary">Ekle</button>
         <button value="cancel" type="submit" formnovalidate>İptal</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- Açılır liste (veri doğrulama) diyaloğu -->
+  <dialog id="dvDlg">
+    <form method="dialog" id="dvForm">
+      <h3 id="dvTitle">Açılır liste</h3>
+      <label>Uygulanacak hücreler <input id="dvRef" type="text" autocomplete="off" spellcheck="false" placeholder="A2:A50" required></label>
+      <label>Liste kaynağı
+        <select id="dvKind">
+          <option value="items">Değerleri yazın</option>
+          <option value="range">Hücre aralığından al</option>
+        </select>
+      </label>
+      <label class="dv-items">Değerler <textarea id="dvItems" rows="4" spellcheck="false" placeholder="Evet; Hayır; Belki&#10;(noktalı virgül, virgül ya da ayrı satırlarla ayırın)"></textarea></label>
+      <label class="dv-range">Aralık <input id="dvRange" type="text" autocomplete="off" spellcheck="false" placeholder="A1:A20 ya da Sayfa2!A1:A20"></label>
+      <p id="dvPreview" class="hint"></p>
+      <div class="row checks">
+        <label class="check"><input id="dvBlank" type="checkbox" checked> Boş bırakılabilir</label>
+        <label class="check"><input id="dvStrict" type="checkbox" checked> Liste dışı değeri engelle</label>
+      </div>
+      <menu>
+        <button value="ok" class="primary">Uygula</button>
+        <button value="remove" id="dvRemove" formnovalidate>Listeyi kaldır</button>
+        <button value="cancel" formnovalidate>İptal</button>
       </menu>
     </form>
   </dialog>
