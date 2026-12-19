@@ -11,7 +11,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const JSZip = require('jszip');
+// jszip yalnızca dosya okurken/yazarken gerekir; ilk kullanımda yüklenir
+let _jszip = null;
+const JSZip = { loadAsync: (...a) => (_jszip || (_jszip = require('jszip'))).loadAsync(...a) };
 
 const NS_MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL_CONNECTIONS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections';

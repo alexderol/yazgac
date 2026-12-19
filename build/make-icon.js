@@ -1,21 +1,18 @@
-// SVG'yi Electron ile render edip PNG ve çok boyutlu ICO üretir.
-const { app, BrowserWindow, nativeImage } = require('electron');
+// build/icon-kaynak.png (1024×1024, saydam köşeli) dosyasından icon.png ve çok boyutlu icon.ico üretir.
+// Çalıştırma: node_modules\electron\dist\electron.exe build\make-icon.js
+const { app, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
-const SIZES = [256, 128, 64, 48, 32, 16];
+const SIZES = [256, 128, 64, 48, 32, 24, 16];
 
-app.whenReady().then(async () => {
-  const win = new BrowserWindow({ show: false, width: 256, height: 256, transparent: true, frame: false, webPreferences: { offscreen: true } });
-  const svg = fs.readFileSync(path.join(__dirname, 'icon.svg'), 'utf8');
-  const html = `<!DOCTYPE html><html><body style="margin:0;background:transparent;overflow:hidden">${svg}</body></html>`;
-  await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-  await new Promise((r) => setTimeout(r, 500));
-  const img = await win.webContents.capturePage({ x: 0, y: 0, width: 256, height: 256 });
-  fs.writeFileSync(path.join(__dirname, 'icon.png'), img.toPNG());
+app.whenReady().then(() => {
+  const kaynak = nativeImage.createFromPath(path.join(__dirname, 'icon-kaynak.png'));
+  if (kaynak.isEmpty()) { console.error('icon-kaynak.png okunamadı'); app.exit(1); return; }
+  const pngs = SIZES.map((s) => kaynak.resize({ width: s, height: s, quality: 'best' }).toPNG());
+  fs.writeFileSync(path.join(__dirname, 'icon.png'), pngs[0]);
 
   // ICO: başlık + dizin + PNG verileri
-  const pngs = SIZES.map((s) => (s === 256 ? img : img.resize({ width: s, height: s, quality: 'best' })).toPNG());
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0); header.writeUInt16LE(1, 2); header.writeUInt16LE(SIZES.length, 4);
   const dir = Buffer.alloc(16 * SIZES.length);

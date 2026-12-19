@@ -8,59 +8,70 @@
 <body>
   <!-- Başlangıç ekranı -->
   <section id="start" class="screen">
-    <h1>Yazgaç</h1>
-    <p>Word (.docx) ve Excel (.xlsx) dosyalarını açın veya yeni bir belge oluşturun.</p>
-    <div class="start-buttons">
-      <button data-action="open" class="big">📂 Dosya Aç</button>
-      <button data-action="new-word" class="big">📝 Yeni Word Belgesi</button>
-      <button data-action="new-excel" class="big">📊 Yeni Excel Tablosu</button>
+    <div class="start-stage">
+      <h1 class="sr-only">Yazgaç</h1>
+      <div class="start-panel">
+        <div class="start-buttons">
+          <button data-action="open" class="big">📂 Dosya Aç</button>
+          <button data-action="new-word" class="big">📝 Yeni Word Belgesi</button>
+          <button data-action="new-excel" class="big">📊 Yeni Excel Tablosu</button>
+        </div>
+        <p class="hint">Kısayollar: Ctrl+O aç · Ctrl+S kaydet · Ctrl+N yeni Word · Ctrl+Shift+N yeni Excel · Ctrl+F bul · Ctrl+tekerlek yakınlaştır</p>
+      </div>
     </div>
-    <p class="hint">Kısayollar: Ctrl+O aç · Ctrl+S kaydet · Ctrl+N yeni Word · Ctrl+Shift+N yeni Excel · Ctrl+F bul · Ctrl+tekerlek yakınlaştır</p>
   </section>
 
   <!-- Word editörü -->
   <section id="word" class="screen hidden">
-    <div class="toolbar">
-      <button data-action="open" title="Aç (Ctrl+O)">📂</button>
-      <button data-action="save" title="Kaydet (Ctrl+S)">💾</button>
-      <button data-action="save-as" title="Farklı Kaydet">💾…</button>
-      <span class="sep"></span>
-      <select id="blockStyle" title="Paragraf stili">
-        <option value="p">Normal</option>
-        <option value="h1">Başlık 1</option>
-        <option value="h2">Başlık 2</option>
-        <option value="h3">Başlık 3</option>
-      </select>
-      <select id="wFont" class="font-select" title="Yazı tipi"><option value="">Yazı tipi</option></select>
-      <select id="wSize" class="size-select" title="Yazı boyutu (punto)"><option value="">Boyut</option></select>
-      <span class="sep"></span>
-      <button data-cmd="bold" title="Kalın (Ctrl+B)"><b>K</b></button>
-      <button data-wlight title="İnce (hafif) yazı" class="light-btn">İnce</button>
-      <button data-cmd="italic" title="İtalik (Ctrl+I)"><i>İ</i></button>
-      <button data-cmd="underline" title="Altı çizili (Ctrl+U)"><u>A</u></button>
-      <button data-cmd="strikeThrough" title="Üstü çizili"><s>Ü</s></button>
-      <span class="sep"></span>
-      <button id="wColor" class="color-btn" title="Yazı rengi"><span class="glyph">A</span><span class="bar" style="background:#222"></span></button>
-      <button id="wFill" class="color-btn" title="Vurgu (arka plan) rengi"><span class="glyph">🖍</span><span class="bar" style="background:#fff2cc"></span></button>
-      <span class="sep"></span>
-      <button data-cmd="justifyLeft" title="Sola hizala">⬅</button>
-      <button data-cmd="justifyCenter" title="Ortala">↔</button>
-      <button data-cmd="justifyRight" title="Sağa hizala">➡</button>
-      <button data-cmd="justifyFull" title="İki yana yasla">☰</button>
-      <span class="sep"></span>
-      <button data-cmd="insertUnorderedList" title="Madde işaretli liste">• Liste</button>
-      <button data-cmd="insertOrderedList" title="Numaralı liste">1. Liste</button>
-      <span class="sep"></span>
-      <button data-wmenu="table" title="Tablo ekle / düzenle / renklendir">▦ Tablo ▾</button>
-      <span class="sep"></span>
-      <button data-cmd="undo" title="Geri al">↶</button>
-      <button data-cmd="redo" title="Yinele">↷</button>
-      <span class="sep"></span>
-      <button data-zoom="out" title="Uzaklaştır (Ctrl+−)">−</button>
-      <button data-zoom="reset" class="zoom-label" title="Yakınlaştırmayı sıfırla (Ctrl+0)">100%</button>
-      <button data-zoom="in" title="Yakınlaştır (Ctrl++)">+</button>
-      <span class="spacer"></span>
-      <button data-action="home" title="Başlangıç ekranı">🏠</button>
+    <div class="tabbar">
+      <div class="qa">
+        <button data-action="save" title="Kaydet (Ctrl+S)">💾</button>
+        <button data-cmd="undo" title="Geri al (Ctrl+Z)">↶</button>
+        <button data-cmd="redo" title="Yinele (Ctrl+Y)">↷</button>
+      </div>
+      <button class="file-btn" data-xl-menu="file" title="Dosya: aç, kaydet, yeni belge, başlangıç ekranı">Dosya ▾</button>
+      <div class="tabs">
+        <button class="tab active" data-tab="home">Giriş</button>
+        <button class="tab" data-tab="insert">Ekle</button>
+        <button class="tab" data-tab="view">Görünüm</button>
+      </div>
+    </div>
+    <div class="toolbar tools">
+      <div class="tool-panel active" data-panel="home">
+        <select id="blockStyle" title="Paragraf stili">
+          <option value="p">Normal</option>
+          <option value="h1">Başlık 1</option>
+          <option value="h2">Başlık 2</option>
+          <option value="h3">Başlık 3</option>
+        </select>
+        <select id="wFont" class="font-select" title="Yazı tipi"><option value="">Yazı tipi</option></select>
+        <select id="wSize" class="size-select" title="Yazı boyutu (punto)"><option value="">Boyut</option></select>
+        <span class="sep"></span>
+        <button data-cmd="bold" title="Kalın (Ctrl+B)"><b>K</b></button>
+        <button data-wlight title="İnce (hafif) yazı" class="light-btn">İnce</button>
+        <button data-cmd="italic" title="İtalik (Ctrl+I)"><i>İ</i></button>
+        <button data-cmd="underline" title="Altı çizili (Ctrl+U)"><u>A</u></button>
+        <button data-cmd="strikeThrough" title="Üstü çizili"><s>Ü</s></button>
+        <span class="sep"></span>
+        <button id="wColor" class="color-btn" title="Yazı rengi"><span class="glyph">A</span><span class="bar" style="background:#222"></span></button>
+        <button id="wFill" class="color-btn" title="Vurgu (arka plan) rengi"><span class="glyph">🖍</span><span class="bar" style="background:#fff2cc"></span></button>
+        <span class="sep"></span>
+        <button data-cmd="justifyLeft" title="Sola hizala">⬅</button>
+        <button data-cmd="justifyCenter" title="Ortala">↔</button>
+        <button data-cmd="justifyRight" title="Sağa hizala">➡</button>
+        <button data-cmd="justifyFull" title="İki yana yasla">☰</button>
+        <span class="sep"></span>
+        <button data-cmd="insertUnorderedList" title="Madde işaretli liste">• Liste</button>
+        <button data-cmd="insertOrderedList" title="Numaralı liste">1. Liste</button>
+      </div>
+      <div class="tool-panel" data-panel="insert">
+        <button data-wmenu="table" title="Tablo ekle / düzenle / renklendir">▦ Tablo ▾</button>
+      </div>
+      <div class="tool-panel" data-panel="view">
+        <button data-zoom="out" title="Uzaklaştır (Ctrl+−)">−</button>
+        <button data-zoom="reset" class="zoom-label" title="Yakınlaştırmayı sıfırla (Ctrl+0)">100%</button>
+        <button data-zoom="in" title="Yakınlaştır (Ctrl++)">+</button>
+      </div>
     </div>
     <div class="page-wrap">
       <div id="editor" class="page" contenteditable="true" spellcheck="false"></div>
@@ -69,51 +80,79 @@
 
   <!-- Excel editörü -->
   <section id="excel" class="screen hidden">
-    <div class="toolbar">
-      <button data-action="open" title="Aç (Ctrl+O)">📂</button>
-      <button data-action="save" title="Kaydet (Ctrl+S)">💾</button>
-      <button data-action="save-as" title="Farklı Kaydet">💾…</button>
-      <span class="sep"></span>
-      <button data-xl-menu="row" title="Satır ekle / sil / taşı / yükseklik">Satır ▾</button>
-      <button data-xl-menu="col" title="Sütun ekle / sil / taşı / genişlik">Sütun ▾</button>
-      <span class="sep"></span>
-      <button data-xl="undo" id="xlUndo" title="Geri al (Ctrl+Z)" disabled>↶</button>
-      <button data-xl="redo" id="xlRedo" title="Yinele (Ctrl+Y)" disabled>↷</button>
-      <span class="sep"></span>
-      <button data-xl="add-sheet" title="Yeni sayfa">+ Sayfa</button>
-      <button data-xl="rename-sheet" title="Sayfayı yeniden adlandır">✏ Sayfa</button>
-      <button data-xl="del-sheet" title="Sayfayı sil">− Sayfa</button>
-      <span class="sep"></span>
-      <button data-xl-menu="data" id="xlDataBtn" title="SQL Server verisi: güncelle, yeni sorgu, bağlantılar (Alt+F5 / Ctrl+Alt+F5)">⟳ Veri ▾</button>
-      <span class="sep"></span>
-      <button data-zoom="out" title="Uzaklaştır (Ctrl+−)">−</button>
-      <button data-zoom="reset" class="zoom-label" title="Yakınlaştırmayı sıfırla (Ctrl+0)">100%</button>
-      <button data-zoom="in" title="Yakınlaştır (Ctrl++)">+</button>
+    <div class="tabbar">
+      <div class="qa">
+        <button data-action="save" title="Kaydet (Ctrl+S)">💾</button>
+        <button data-xl="undo" id="xlUndo" title="Geri al (Ctrl+Z)" disabled>↶</button>
+        <button data-xl="redo" id="xlRedo" title="Yinele (Ctrl+Y)" disabled>↷</button>
+      </div>
+      <button class="file-btn" data-xl-menu="file" title="Dosya: aç, kaydet, yeni belge, başlangıç ekranı">Dosya ▾</button>
+      <div class="tabs">
+        <button class="tab active" data-tab="home">Giriş</button>
+        <button class="tab" data-tab="insert">Ekle</button>
+        <button class="tab" data-tab="data">Veri</button>
+        <button class="tab" data-tab="view">Görünüm</button>
+      </div>
       <span class="spacer"></span>
+      <span id="filterInfo" class="cell-info filter-info hidden"></span>
       <span id="cellInfo" class="cell-info">A1</span>
-      <button data-action="home" title="Başlangıç ekranı">🏠</button>
     </div>
-    <div class="toolbar fmt-bar">
-      <select id="xlFont" class="font-select" title="Yazı tipi"></select>
-      <select id="xlSize" class="size-select" title="Yazı boyutu (punto)"></select>
-      <span class="sep"></span>
-      <button data-fmt="b" title="Kalın (Ctrl+B)"><b>K</b></button>
-      <button data-fmt="light" title="İnce (hafif) yazı" class="light-btn">İnce</button>
-      <button data-fmt="i" title="İtalik (Ctrl+I)"><i>İ</i></button>
-      <button data-fmt="u" title="Altı çizili (Ctrl+U)"><u>A</u></button>
-      <span class="sep"></span>
-      <button id="xlColor" class="color-btn" title="Yazı rengi"><span class="glyph">A</span><span class="bar" style="background:#222"></span></button>
-      <button id="xlFill" class="color-btn" title="Dolgu rengi"><span class="glyph">🪣</span><span class="bar" style="background:#fff2cc"></span></button>
-      <span class="sep"></span>
-      <button data-fmt="al" title="Sola hizala">⬅</button>
-      <button data-fmt="ac" title="Ortala">↔</button>
-      <button data-fmt="ar" title="Sağa hizala">➡</button>
-      <span class="sep"></span>
-      <button data-xl-menu="sum" title="Otomatik toplam / ortalama / say (Alt+=)" class="sum-btn">Σ Toplam ▾</button>
-      <button data-xl-menu="table" title="Seçili alana renkli tablo stili uygula">▦ Tablo ▾</button>
-      <button data-xl="dropdown" title="Seçili hücrelere açılır liste ekle / düzenle (veri doğrulama). Listeyi açmak için Alt+↓">☑ Liste</button>
-      <span class="sep"></span>
-      <button data-xl="clear-fmt" title="Seçili hücrelerin biçimini temizle">⌫ Biçim</button>
+    <div class="toolbar tools">
+      <div class="tool-panel active" data-panel="home">
+        <select id="xlFont" class="font-select" title="Yazı tipi"></select>
+        <select id="xlSize" class="size-select" title="Yazı boyutu (punto)"></select>
+        <span class="sep"></span>
+        <button data-fmt="b" title="Kalın (Ctrl+B)"><b>K</b></button>
+        <button data-fmt="light" title="İnce (hafif) yazı" class="light-btn">İnce</button>
+        <button data-fmt="i" title="İtalik (Ctrl+I)"><i>İ</i></button>
+        <button data-fmt="u" title="Altı çizili (Ctrl+U)"><u>A</u></button>
+        <span class="sep"></span>
+        <button id="xlColor" class="color-btn" title="Yazı rengi"><span class="glyph">A</span><span class="bar" style="background:#222"></span></button>
+        <button id="xlFill" class="color-btn" title="Dolgu rengi"><span class="glyph">🪣</span><span class="bar" style="background:#fff2cc"></span></button>
+        <span class="sep"></span>
+        <button data-fmt="al" title="Sola hizala">⬅</button>
+        <button data-fmt="ac" title="Ortala">↔</button>
+        <button data-fmt="ar" title="Sağa hizala">➡</button>
+        <button data-fmt="vt" title="Üste hizala">⤒</button>
+        <button data-fmt="vm" title="Dikey ortala">↕</button>
+        <button data-fmt="vb" title="Alta hizala">⤓</button>
+        <button data-fmt="wrap" title="Metni kaydır (hücre içinde satır sonu: Alt+Enter)">↵ Kaydır</button>
+        <button data-xl-menu="merge" title="Seçili hücreleri birleştir / birleştirmeyi kaldır">⧉ Birleştir ▾</button>
+        <span class="sep"></span>
+        <button data-xl-menu="nf" title="Sayı biçimi: genel, sayı, para, yüzde, tarih (Ctrl+Shift+1 sayı, Ctrl+Shift+4 para, Ctrl+Shift+5 yüzde)">123 ▾</button>
+        <button data-xl="dec-down" title="Ondalık azalt">.0←</button>
+        <button data-xl="dec-up" title="Ondalık artır">.00→</button>
+        <span class="sep"></span>
+        <button data-xl-menu="border" title="Kenarlıklar (tüm, dış çerçeve, alt, üst, sol, sağ)">▢ ▾</button>
+        <button data-xl-menu="table" title="Tablo stili: seçili alana renkli tablo biçimi uygula">▦ ▾</button>
+        <button data-xl-menu="cf" title="Koşullu biçimlendirme: değere, metne, yinelenenlere, en büyük/küçüklere, renk ölçeğine göre">▨ Koşullu ▾</button>
+        <span class="sep"></span>
+        <button data-xl-menu="sum" title="Otomatik toplam / ortalama / say (Alt+=)" class="sum-btn">Σ ▾</button>
+        <button data-xl="clear-fmt" title="Biçimi temizle: seçili hücrelerin biçimini kaldır">⌫</button>
+      </div>
+      <div class="tool-panel" data-panel="insert">
+        <button data-xl-menu="row" title="Satır ekle / sil / taşı / yükseklik">Satır ▾</button>
+        <button data-xl-menu="col" title="Sütun ekle / sil / taşı / genişlik">Sütun ▾</button>
+        <span class="sep"></span>
+        <button data-xl-menu="sheet" title="Sayfa: yeni, yeniden adlandır, kopyasını oluştur, sil">📄 Sayfa ▾</button>
+        <span class="sep"></span>
+        <button data-xl="note" title="Seçili hücreye not ekle / düzenle (Shift+F2)">💬 Not</button>
+      </div>
+      <div class="tool-panel" data-panel="data">
+        <button data-xl-menu="sort" title="Sırala (A→Z, Z→A), filtre (Ctrl+Shift+L), gizli satır/sütunları göster">⇅ Sırala / Filtre ▾</button>
+        <span class="sep"></span>
+        <button data-xl="dropdown" title="Seçili hücrelere açılır liste ekle / düzenle (veri doğrulama). Listeyi açmak için Alt+↓">☑ Açılır liste</button>
+        <span class="sep"></span>
+        <button data-xl-menu="data" id="xlDataBtn" title="SQL Server verisi: güncelle, yeni sorgu, bağlantılar (Alt+F5 / Ctrl+Alt+F5)">⟳ Veri ▾</button>
+      </div>
+      <div class="tool-panel" data-panel="view">
+        <button data-xl-menu="freeze" title="Bölmeleri dondur: üst satır, ilk sütun ya da seçili hücrenin üstü ve solu">❄ Dondur ▾</button>
+        <button data-xl-menu="hide" title="Seçili satır / sütunları gizle ya da göster">👁 Gizle / Göster ▾</button>
+        <span class="sep"></span>
+        <button data-zoom="out" title="Uzaklaştır (Ctrl+−)">−</button>
+        <button data-zoom="reset" class="zoom-label" title="Yakınlaştırmayı sıfırla (Ctrl+0)">100%</button>
+        <button data-zoom="in" title="Yakınlaştır (Ctrl++)">+</button>
+      </div>
     </div>
     <div class="formula-bar">
       <span id="cellName">A1</span>
@@ -146,8 +185,17 @@
     </div>
   </div>
 
+  <!-- Filtre paneli (başlık hücresindeki ▾) -->
+  <div id="fltPanel" class="flt-panel hidden"></div>
+
   <!-- Açılır / bağlam menüsü -->
   <div id="menu" class="menu hidden"></div>
+  <div id="noteTip" class="note-tip hidden"></div>
+  <div id="noteEdit" class="note-edit hidden">
+    <div id="noteEditTitle" class="note-edit-title"></div>
+    <textarea id="noteText" rows="4" spellcheck="false" placeholder="Not yazın…"></textarea>
+    <div class="note-edit-hint">Ctrl+Enter: kaydet · Esc: vazgeç · boş metin notu siler</div>
+  </div>
   <!-- Renk paleti -->
   <div id="palette" class="palette hidden"></div>
   <input id="colorInput" type="color" class="offscreen" tabindex="-1">
@@ -207,6 +255,44 @@
         <button value="cancel" formnovalidate>İptal</button>
       </menu>
     </form>
+  </dialog>
+
+  <!-- Koşullu biçimlendirme kuralı diyaloğu -->
+  <dialog id="cfDlg">
+    <form method="dialog" id="cfForm">
+      <h3 id="cfTitle">Koşullu biçim</h3>
+      <label>Uygulanacak hücreler <input id="cfRef" type="text" autocomplete="off" spellcheck="false" placeholder="B2:B50" required></label>
+      <div class="row cf-vals">
+        <label class="cf-v1"><span id="cfL1">Değer</span> <input id="cfV1" type="text" autocomplete="off" spellcheck="false"></label>
+        <label class="cf-v2"><span id="cfL2">En çok</span> <input id="cfV2" type="text" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="row checks cf-topn">
+        <label>Sayı <input id="cfN" type="number" min="1" max="100000" value="10"></label>
+        <label class="check"><input id="cfPct" type="checkbox"> Yüzde (%)</label>
+      </div>
+      <label>Biçim <select id="cfPreset"></select></label>
+      <div class="row checks cf-style">
+        <label class="check"><input id="cfFillOn" type="checkbox" checked> Dolgu <input id="cfFill" type="color" value="#ffc7ce"></label>
+        <label class="check"><input id="cfColorOn" type="checkbox" checked> Metin <input id="cfColor" type="color" value="#9c0006"></label>
+        <label class="check"><input id="cfB" type="checkbox"> <b>K</b></label>
+        <label class="check"><input id="cfI" type="checkbox"> <i>İ</i></label>
+      </div>
+      <p class="cf-preview-wrap">Önizleme: <span id="cfPreview" class="cf-preview">AaBb 123</span></p>
+      <menu>
+        <button value="ok" class="primary">Uygula</button>
+        <button value="cancel" formnovalidate>İptal</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- Koşullu biçim kuralları yöneticisi -->
+  <dialog id="cfMgrDlg" class="wide">
+    <h3>Koşullu biçimlendirme kuralları</h3>
+    <p class="hint">Üstteki kural önceliklidir. Kurallar bu sayfa içindir.</p>
+    <div id="cfList" class="query-list"></div>
+    <menu>
+      <button id="cfMgrClose" class="primary">Kapat</button>
+    </menu>
   </dialog>
 
   <!-- SQL Server sorgusu düzenleme diyaloğu -->

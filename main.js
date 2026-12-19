@@ -1,11 +1,15 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, utilityProcess } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { readExcel, writeExcel, readWord, writeWord } = require('./office');
-const sql = require('./sql');
+
+// Ağır modüller (xlsx, exceljs, mammoth, docx...) ilk kullanımda yüklenir; pencere hemen açılır.
+let _office = null, _sql = null;
+const office = () => _office || (_office = require('./office'));
+const sql = () => _sql || (_sql = require('./sql'));
 
 const WORD_EXT = ['.docx'];
 const EXCEL_EXT = ['.xlsx', '.xls', '.csv', '.xlsm'];
+const ISITMA_GECIKMESI = 2000;
 const OPENABLE_EXT = [...WORD_EXT, ...EXCEL_EXT];
 
 // Tek örnek: dosyaya çift tıklanınca yeni bir süreç yerine çalışan uygulamada yeni pencere açılır.
@@ -29,11 +33,11 @@ async function belgeOku(filePath) {
   const ext = path.extname(filePath).toLowerCase();
   try {
     if (WORD_EXT.includes(ext)) {
-      const doc = await readWord(filePath);
+      const doc = await office().readWord(filePath);
       return { type: 'word', path: filePath, html: doc.html, xml: doc.xml, numbering: doc.numbering };
     }
     if (EXCEL_EXT.includes(ext)) {
-      const { sheets, connections } = await readExcel(filePath);
+      const { sheets, connections } = await office().readExcel(filePath);
       return { type: 'excel', path: filePath, sheets, connections };
     }
     return { error: 'Desteklenmeyen dosya türü: ' + ext };
@@ -51,22 +55,25 @@ function createWindow(filePath) {
     width: 1200,
     height: 800,
     title: 'Yazgaç',
+    backgroundColor: '#ffffff', // başlangıç ekranının zeminiyle aynı: yüklenirken renk sıçraması olmasın
     icon: path.join(__dirname, 'build', 'icon.ico'),
+    autoHideMenuBar: true, // yerel menü Alt ile görünür; sayfa içi şerit asıl menüdür (kısayollar menü gizliyken de çalışır)
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
-  win.loadFile(path.join(__dirname, 'index.html'));
 
-  // Dosya argümanıyla açıldıysa arayüz yüklenince belgeyi gönder
+  // Dosya argümanıyla açıldıysa okumayı arayüz yüklenmesiyle paralel başlat; ikisi bitince gönder
   if (filePath) {
-    win.webContents.once('did-finish-load', async () => {
-      const res = await belgeOku(filePath);
+    const okunan = belgeOku(filePath);
+    const yuklendi = new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
+    Promise.all([okunan, yuklendi]).then(([res]) => {
       if (!win.isDestroyed()) win.webContents.send('open-path', res);
     });
   }
+  win.loadFile(path.join(__dirname, 'index.html'));
 
   // Kaydedilmemiş değişiklik varsa kapatmadan önce renderer'a sor
   win.on('close', (e) => {
@@ -137,6 +144,11 @@ function buildMenu() {
         { label: 'Sorguları ve Bağlantıları Yönet...', click: () => send('menu', 'manage-queries') },
         { type: 'separator' },
         { label: 'Açılır Liste (Veri Doğrulama)...', click: () => send('menu', 'dropdown') },
+        { type: 'separator' },
+        { label: 'Küçükten Büyüğe Sırala (A → Z)', click: () => send('menu', 'sort-asc') },
+        { label: 'Büyükten Küçüğe Sırala (Z → A)', click: () => send('menu', 'sort-desc') },
+        { label: 'Filtre Ekle / Kapat (Ctrl+Shift+L)', click: () => send('menu', 'filter-toggle') }, // kısayolu sayfa yakalar (çift tetiklenmesin diye hızlandırıcı yok)
+        { label: 'Koşullu Biçim Kurallarını Yönet...', click: () => send('menu', 'cf-manage') },
       ],
     },
     {
@@ -145,6 +157,11 @@ function buildMenu() {
         { label: 'Yakınlaştır', accelerator: 'CmdOrCtrl+=', click: () => send('menu', 'zoom-in') },
         { label: 'Uzaklaştır', accelerator: 'CmdOrCtrl+-', click: () => send('menu', 'zoom-out') },
         { label: 'Sıfırla', accelerator: 'CmdOrCtrl+0', click: () => send('menu', 'zoom-reset') },
+        { type: 'separator' },
+        { label: 'Üst Satırı Dondur (Excel)', click: () => send('menu', 'freeze-top') },
+        { label: 'İlk Sütunu Dondur (Excel)', click: () => send('menu', 'freeze-col') },
+        { label: 'Bölmeleri Dondur (Excel)', click: () => send('menu', 'freeze-panes') },
+        { label: 'Bölmeleri Çöz (Excel)', click: () => send('menu', 'unfreeze') },
         { type: 'separator' },
         { label: 'Geliştirici Araçları', role: 'toggleDevTools' },
       ],
@@ -191,11 +208,11 @@ ipcMain.handle('save-file', async (evt, payload) => {
   try {
     if (payload.type === 'word') {
       if (!filePath.toLowerCase().endsWith('.docx')) filePath += '.docx';
-      await writeWord(filePath, payload.blocks);
+      await office().writeWord(filePath, payload.blocks);
     } else {
       const lower = filePath.toLowerCase();
       if (!/\.(xlsx|xls|csv)$/.test(lower)) filePath += '.xlsx';
-      await writeExcel(filePath, payload.sheets, payload.connections || []);
+      await office().writeExcel(filePath, payload.sheets, payload.connections || []);
     }
     return { path: filePath };
   } catch (e) {
@@ -205,9 +222,9 @@ ipcMain.handle('save-file', async (evt, payload) => {
 
 // ---------- SQL Server ----------
 // Parolalar yalnızca istekle gelir; ana süreçte saklanmaz.
-ipcMain.handle('sql-run', (_evt, conn, opts) => sql.runQuery(conn, opts || {}));
-ipcMain.handle('sql-test', (_evt, conn) => sql.testConnection(conn));
-ipcMain.handle('sql-tables', (_evt, conn) => sql.listTables(conn));
+ipcMain.handle('sql-run', (_evt, conn, opts) => sql().runQuery(conn, opts || {}));
+ipcMain.handle('sql-test', (_evt, conn) => sql().testConnection(conn));
+ipcMain.handle('sql-tables', (_evt, conn) => sql().listTables(conn));
 
 ipcMain.handle('message', async (evt, opts) => {
   const { response } = await dialog.showMessageBox(pencere(evt), {
@@ -256,5 +273,13 @@ app.on('second-instance', (_evt, argv, cwd) => {
 app.whenReady().then(() => {
   buildMenu();
   if (!dosyalariAc(dosyaArgumanlari(process.argv))) createWindow();
+  // Pencere açıldıktan sonra boşta, ayrı bir süreçte kütüphaneleri okutup disk önbelleğini ısıt:
+  // ilk dosya açma hızlanır, ana süreç bloklanmaz.
+  setTimeout(() => {
+    try {
+      const p = utilityProcess.fork(path.join(__dirname, 'isitma.js'));
+      p.on('exit', () => {});
+    } catch (_) { /* önemli değil */ }
+  }, ISITMA_GECIKMESI);
 });
 app.on('window-all-closed', () => app.quit());

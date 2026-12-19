@@ -11,9 +11,16 @@ html, body {
 .screen { height: 100vh; display: flex; flex-direction: column; }
 
 /* Başlangıç */
-#start { align-items: center; justify-content: center; text-align: center; }
-#start h1 { font-size: 36px; margin-bottom: 4px; }
-.start-buttons { display: flex; gap: 16px; margin: 24px 0; }
+#start { align-items: center; justify-content: center; text-align: center; background: #fff; overflow: hidden; }
+/* Logo görseli (16:9) pencereye sığacak en büyük boyutta; düğmeler logonun altındaki boşlukta durur */
+.start-stage {
+  position: relative; flex: none; aspect-ratio: 16 / 9;
+  width: min(100vw, calc(100vh * 16 / 9));
+  background: url("build/logo.jpg") center / contain no-repeat;
+}
+.start-panel { position: absolute; left: 0; right: 0; top: 80%; display: flex; flex-direction: column; align-items: center; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.start-buttons { display: flex; gap: 16px; margin: 0 0 14px; flex-wrap: wrap; justify-content: center; }
 button.big {
   padding: 18px 26px; font-size: 16px; border-radius: 10px;
   border: 1px solid #c8ccd2; background: #fff; cursor: pointer;
@@ -26,18 +33,46 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
   display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
   padding: 6px 8px; background: #f7f8fa; border-bottom: 1px solid #d5d8dd;
 }
-.toolbar.fmt-bar { padding-top: 2px; }
+.toolbar.tools { min-height: 44px; padding: 6px 8px; }
+.tool-panel { display: none; flex: 1; align-items: center; gap: 3px; flex-wrap: wrap; }
+.tool-panel.active { display: flex; }
+.tool-panel > .sep { margin: 0 1px; }
+
+/* Sekme şeridi (Giriş / Ekle / ...) */
+.tabbar {
+  display: flex; align-items: flex-end; gap: 4px; height: 34px; padding: 0 8px;
+  background: #e8ecf3; border-bottom: 1px solid #d5d8dd;
+}
+.tabbar button {
+  height: 28px; border: 1px solid transparent; border-radius: 5px; background: transparent;
+  cursor: pointer; font-size: 13px; color: #222; padding: 0 10px; margin-bottom: 2px;
+}
+.tabbar button:hover { background: #d9dfeb; }
+.tabbar button:disabled { opacity: .35; cursor: default; }
+.tabbar .qa { display: flex; align-items: center; gap: 2px; height: 32px; }
+.tabbar .qa button { min-width: 30px; padding: 0 6px; margin-bottom: 0; font-size: 14px; }
+.tabbar .file-btn { font-weight: 600; color: #1b4fbf; margin-left: 4px; }
+.tabbar .tabs { display: flex; align-items: flex-end; gap: 2px; height: 34px; margin-left: 4px; }
+.tabbar .tab {
+  height: 32px; margin-bottom: -1px; padding: 0 14px; border-radius: 6px 6px 0 0;
+  border: 1px solid transparent; border-bottom: 0; color: #444;
+}
+.tabbar .tab.active {
+  background: #f7f8fa; border-color: #d5d8dd; color: #1b4fbf; font-weight: 600;
+  box-shadow: inset 0 -3px 0 #2f6fed;
+}
+.tabbar .cell-info { align-self: center; margin-right: 4px; }
 .toolbar button:disabled { opacity: .35; cursor: default; }
 .toolbar button, .toolbar select {
-  min-width: 32px; height: 30px; padding: 0 8px;
+  min-width: 28px; height: 30px; padding: 0 5px;
   border: 1px solid transparent; border-radius: 5px; background: transparent;
   cursor: pointer; font-size: 14px; color: #222;
 }
 .toolbar button:hover { background: #e3e7ee; border-color: #c8ccd2; }
 .toolbar button.active { background: #d6e2ff; border-color: #5b8def; }
 .toolbar select { border-color: #c8ccd2; background: #fff; }
-.toolbar .font-select { width: 130px; }
-.toolbar .size-select { width: 64px; }
+.toolbar .font-select { width: 112px; }
+.toolbar .size-select { width: 56px; }
 .toolbar .zoom-label { min-width: 54px; font-size: 12px; color: #555; }
 .toolbar .light-btn { font-weight: 300; font-size: 13px; }
 .toolbar .sum-btn { font-weight: 600; }
@@ -85,11 +120,11 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
 #grid td { overflow: hidden; text-overflow: ellipsis; outline: none; cursor: cell; font-family: Calibri, "Segoe UI", Arial, sans-serif; }
 #grid th {
   background: #f1f3f6; color: #555; font-weight: 600; text-align: center;
-  position: sticky; top: 0; z-index: 2; user-select: none; overflow: visible;
+  position: sticky; top: 0; z-index: 5; user-select: none; overflow: visible;
 }
 #grid th.col-head { cursor: pointer; }
-#grid th.row-head { position: sticky; left: 0; top: auto; z-index: 1; cursor: pointer; }
-#grid th.corner { top: 0; left: 0; z-index: 3; cursor: default; }
+#grid th.row-head { position: sticky; left: 0; top: auto; z-index: 4; cursor: pointer; }
+#grid th.corner { top: 0; left: 0; z-index: 7; cursor: default; }
 #grid th.hl { background: #d6e2ff; color: #1b4fbf; }
 #grid th.moving { opacity: .45; }
 #grid td:focus { outline: 2px solid #2f6fed; outline-offset: -1px; white-space: normal; overflow: visible; }
@@ -103,7 +138,7 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
 #grid td.dv.qry { background-image: linear-gradient(rgba(47,111,237,.06), rgba(47,111,237,.06)), linear-gradient(135deg, transparent 50%, rgba(47,111,237,.55) 50%); background-size: auto, 6px 6px; background-position: 0 0, right bottom; }
 .dv-arrow {
   position: absolute; width: 20px; padding: 0; border: 1px solid #2f6fed; border-left: none; border-radius: 0 4px 4px 0;
-  background: #fff; color: #1b4fbf; font-size: 12px; line-height: 1; cursor: pointer; z-index: 1; box-sizing: border-box;
+  background: #fff; color: #1b4fbf; font-size: 12px; line-height: 1; cursor: pointer; z-index: 3; box-sizing: border-box;
 }
 .dv-arrow:hover { background: #e8f0fe; }
 .menu-item.focus { background: #dbe6fb; }
@@ -118,7 +153,7 @@ button.big:hover { background: #f3f6fb; border-color: #5b8def; }
 /* Doldurma tutamacı */
 .fill-handle {
   position: absolute; width: 9px; height: 9px; background: #2f6fed; border: 1px solid #fff;
-  cursor: crosshair; z-index: 1; box-shadow: 0 0 0 1px #2f6fed;
+  cursor: crosshair; z-index: 3; box-shadow: 0 0 0 1px #2f6fed;
 }
 body.filling, body.filling * { cursor: crosshair !important; }
 
@@ -142,6 +177,25 @@ body.hdr-moving, body.hdr-moving * { cursor: grabbing !important; }
   border-radius: 6px 6px 0 0; cursor: pointer;
 }
 .sheet-tabs button.active { background: #fff; font-weight: 600; color: #1b4fbf; }
+.sheet-tabs button { flex: none; white-space: nowrap; }
+.sheet-tabs button.tc { box-shadow: inset 0 -4px 0 var(--tab-color); }
+.sheet-tabs button.dragging { opacity: .5; }
+
+/* Hücre notları: sağ üst köşede kırmızı üçgen, not kutusu ve düzenleme kutusu */
+#grid td.nt:not(.fr):not(.fc) { position: relative; }
+#grid td.nt::before {
+  content: ''; position: absolute; top: 0; right: 0; width: 0; height: 0; pointer-events: none;
+  border-style: solid; border-width: 0 7px 7px 0; border-color: transparent #d32f2f transparent transparent;
+}
+.note-tip, .note-edit {
+  position: fixed; z-index: 58; max-width: 280px; background: #ffffe1; border: 1px solid #b8a95a; border-radius: 3px;
+  box-shadow: 2px 3px 8px rgba(0,0,0,.22); font-size: 12.5px; color: #222;
+}
+.note-tip { padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; max-height: 60vh; overflow: hidden; }
+.note-edit { padding: 6px; width: 260px; }
+.note-edit-title { font-weight: 600; color: #6b5d12; margin-bottom: 4px; }
+.note-edit textarea { width: 100%; box-sizing: border-box; resize: both; min-height: 70px; max-width: 100%; font: inherit; background: #fffff4; border: 1px solid #c9bb6a; border-radius: 3px; padding: 4px; }
+.note-edit-hint { margin-top: 4px; color: #857a3c; font-size: 11px; }
 
 /* Açılır menü */
 .menu {
@@ -251,3 +305,82 @@ dialog.no-sqlauth .sqlauth { display: none; }
   opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 10;
 }
 .status.show { opacity: .95; }
+
+/* Formül önerisi (işlev listesi ve parametre ipucu) */
+.menu.fn-suggest { z-index: 60; min-width: 280px; max-height: 240px; }
+.menu.fn-suggest .menu-item.focus { background: #dbe6fb; }
+.menu.fn-suggest.hint-only { min-width: 0; max-width: 560px; padding: 4px 8px; font-family: Consolas, monospace; font-size: 12px; pointer-events: none; }
+.menu.fn-suggest.hint-only .cur { font-weight: 700; color: #1b4fbf; }
+
+/* Hücre biçimi: dikey hizalama, metni kaydır, birleştirme */
+#grid td { vertical-align: bottom; }
+#grid td.wrap, #grid td.wrap:focus { white-space: pre-wrap; overflow-wrap: anywhere; text-overflow: clip; }
+#grid td.merged { overflow: hidden; }
+#grid td.merged:focus { overflow: hidden; }
+#grid td.mcov { display: none; }
+
+/* Gizli satır / sütun: tablo düzeninde kapatılır (birleşik hücre aralıkları bozulmaz); sınırda çift çizgi */
+#grid tr.hrow, #grid col.hcol { visibility: collapse; }
+#grid th.hid-r { border-right: 3px double #1b4fbf; }
+#grid th.hid-l { border-left: 3px double #1b4fbf; }
+#grid th.hid-b { border-bottom: 3px double #1b4fbf; }
+#grid th.hid-t { border-top: 3px double #1b4fbf; }
+
+/* Bölmeleri dondur: dondurulmuş hücreler yapışkan ve opak; sınırda koyu çizgi.
+   Katmanlar: köşe (7) > dondurulmuş başlık (6) > başlık (5, 4) > dondurulmuş hücre (3, 2) > normal hücre */
+#grid td.fr, #grid td.fc { position: sticky; z-index: 2; background-color: #fff; }
+#grid td.fr.fc { z-index: 3; }
+#grid th.col-head.fc, #grid th.row-head.fr { z-index: 6; }
+#grid .frz-b { border-bottom: 2px solid #4a5568 !important; }
+#grid .frz-r { border-right: 2px solid #4a5568 !important; }
+
+/* Filtre: başlık hücresinin sağ altında ▾ düğmesi (hücre içeriği değişmez; tıklama renderer'da konumdan bulunur) */
+#grid td.flt { position: relative; padding-right: 24px; }
+#grid td.fr.flt, #grid td.fc.flt { position: sticky; }
+#grid td.flt::after {
+  content: '▾'; position: absolute; right: 2px; bottom: 2px; width: 17px; height: 17px; line-height: 15px; text-align: center;
+  font-size: 11px; font-weight: 400; font-style: normal; color: #333; background: #fff; border: 1px solid #9aa3b2; border-radius: 3px; cursor: pointer;
+}
+#grid td.flt-on::after { content: '⧩'; color: #fff; background: #2f6fed; border-color: #1b4fbf; }
+#grid th.row-head.fl-on { color: #1b4fbf; }
+.filter-info { color: #1b4fbf; font-weight: 600; }
+.flt-panel {
+  position: fixed; z-index: 55; width: 250px; padding: 8px; background: #fff; border: 1px solid #c8ccd2; border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.18); font-size: 13px; display: flex; flex-direction: column; gap: 4px;
+}
+.flt-panel .flt-title { font-weight: 600; color: #444; padding: 0 2px 4px; border-bottom: 1px solid #e3e6ea; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flt-panel .flt-btn { text-align: left; padding: 5px 8px; border: 1px solid transparent; border-radius: 4px; background: transparent; cursor: pointer; font: inherit; }
+.flt-panel .flt-btn:hover:not(:disabled) { background: #e8f0fe; border-color: #c8d4ec; }
+.flt-panel .flt-btn:disabled { color: #aaa; cursor: default; }
+.flt-panel .flt-search { width: 100%; padding: 5px 8px; border: 1px solid #c8ccd2; border-radius: 4px; font: inherit; margin-top: 2px; }
+.flt-panel .flt-list { max-height: 220px; overflow-y: auto; border: 1px solid #e1e4e8; border-radius: 4px; padding: 2px 0; }
+.flt-panel .flt-item { display: flex; align-items: center; gap: 6px; padding: 2px 8px; cursor: pointer; margin: 0; }
+.flt-panel .flt-item:hover { background: #eef2fa; }
+.flt-panel .flt-all { border-bottom: 1px solid #e3e6ea; padding: 4px 8px; font-weight: 600; }
+.flt-panel .flt-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flt-panel .flt-text.blank { color: #888; font-style: italic; }
+.flt-panel .flt-n { color: #999; font-size: 11px; }
+.flt-panel .flt-foot { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
+.flt-panel .flt-foot .flt-btn { border-color: #c8ccd2; text-align: center; padding: 5px 14px; }
+.flt-panel .flt-foot .flt-btn.primary { background: #2f6fed; color: #fff; border-color: #2f6fed; }
+
+/* Koşullu biçimlendirme diyalogları */
+#cfDlg { min-width: 420px; }
+#cfDlg .cf-vals, #cfDlg .cf-topn, #cfDlg .cf-v2 { display: none; }
+#cfDlg.cf-v1 .cf-vals { display: flex; }
+#cfDlg.cf-v2 .cf-v2 { display: block; }
+#cfDlg:not(.cf-v2) .cf-v1 { flex: 1; }
+#cfDlg.cf-top .cf-topn { display: flex; }
+#cfDlg .cf-style input[type="color"] { width: 36px; height: 24px; padding: 0; margin: 0; border: 1px solid #c8ccd2; }
+#cfDlg .cf-preview-wrap { margin: 6px 0 0; color: #666; font-size: 12px; }
+#cfDlg .cf-preview { display: inline-block; padding: 3px 12px; border: 1px solid #d5d8dd; font-size: 14px; }
+.menu-item .menu-swatch[style*="gradient"] { width: 36px; }
+#cfMgrDlg .cf-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid #eef0f3; }
+#cfMgrDlg .cf-row:last-child { border-bottom: none; }
+#cfMgrDlg .cf-swatch { display: flex; align-items: center; justify-content: center; height: 26px; border: 1px solid #d5d8dd; border-radius: 3px; font-size: 13px; }
+#cfMgrDlg .cf-desc { font-weight: 600; overflow-wrap: anywhere; }
+#cfMgrDlg .cf-meta { color: #666; font-size: 12px; }
+#cfMgrDlg .cf-acts { display: flex; gap: 3px; }
+#cfMgrDlg .cf-acts button { border: 1px solid #d5d8dd; background: #fff; border-radius: 4px; padding: 3px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+#cfMgrDlg .cf-acts button:hover:not(:disabled) { background: #eef2fa; }
+#cfMgrDlg .cf-acts button:disabled { opacity: .35; cursor: default; }
