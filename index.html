@@ -5,7 +5,7 @@
   <title>Yazgaç</title>
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body spellcheck="false">
   <!-- Başlangıç ekranı -->
   <section id="start" class="screen">
     <div class="start-stage">
@@ -16,9 +16,10 @@
           <button data-action="new-word" class="big">📝 Yeni Word Belgesi</button>
           <button data-action="new-excel" class="big">📊 Yeni Excel Tablosu</button>
         </div>
-        <p class="hint">Kısayollar: Ctrl+O aç · Ctrl+S kaydet · Ctrl+N yeni Word · Ctrl+Shift+N yeni Excel · Ctrl+F bul · Ctrl+tekerlek yakınlaştır</p>
+        <p class="hint">Kısayollar: Ctrl+O aç · Ctrl+S kaydet · Ctrl+N yeni Word · Ctrl+Shift+N yeni Excel · Ctrl+F bul · Ctrl+P yazdır · Ctrl+tekerlek yakınlaştır</p>
       </div>
     </div>
+    <div id="recoveryBox" class="recovery hidden"></div>
   </section>
 
   <!-- Word editörü -->
@@ -33,6 +34,7 @@
       <div class="tabs">
         <button class="tab active" data-tab="home">Giriş</button>
         <button class="tab" data-tab="insert">Ekle</button>
+        <button class="tab" data-tab="layout">Düzen</button>
         <button class="tab" data-tab="view">Görünüm</button>
       </div>
     </div>
@@ -63,18 +65,54 @@
         <span class="sep"></span>
         <button data-cmd="insertUnorderedList" title="Madde işaretli liste">• Liste</button>
         <button data-cmd="insertOrderedList" title="Numaralı liste">1. Liste</button>
+        <span class="sep"></span>
+        <button data-wmenu="spacing" title="Satır aralığı, paragraf boşluğu, ilk satır girintisi">↕ Aralık ▾</button>
+        <button data-wact="outdent" title="Girintiyi azalt">⇤</button>
+        <button data-wact="indent" title="Girintiyi artır">⇥</button>
+        <span class="sep"></span>
+        <button data-cmd="superscript" title="Üst simge (Ctrl+Shift+=)">x²</button>
+        <button data-cmd="subscript" title="Alt simge">x₂</button>
+        <button data-wmenu="case" title="Büyük / küçük harf">Aa ▾</button>
+        <button data-wact="clearfmt" title="Biçimi temizle">Tₓ</button>
+        <button data-wact="painter" title="Biçim boyacısı: biçimi al, sonra başka metne uygula (Esc: iptal)">🖌</button>
       </div>
       <div class="tool-panel" data-panel="insert">
         <button data-wmenu="table" title="Tablo ekle / düzenle / renklendir">▦ Tablo ▾</button>
+        <button data-wact="image" title="Resim ekle (ayrıca panodan yapıştırabilir ya da sürükleyip bırakabilirsiniz)">🖼 Resim</button>
+        <button data-wact="link" title="Bağlantı ekle / düzenle (Ctrl+K)">🔗 Bağlantı</button>
+        <span class="sep"></span>
+        <button data-wact="pagebreak" title="Sayfa sonu (Ctrl+Enter)">⤓ Sayfa sonu</button>
+        <button data-wact="hr" title="Yatay çizgi">― Yatay çizgi</button>
+        <span class="sep"></span>
+        <button data-wmenu="hf" title="Üstbilgi, altbilgi ve sayfa numarası">▤ Üstbilgi / Altbilgi ▾</button>
+      </div>
+      <div class="tool-panel" data-panel="layout">
+        <button data-wmenu="paper" title="Kâğıt boyutu (A4, A5, A3, Letter, Legal)">📄 Kâğıt: A4 ▾</button>
+        <button data-wmenu="orient" title="Sayfa yönü: dikey / yatay">↻ Yön: Dikey ▾</button>
+        <button data-wmenu="margins" title="Kenar boşlukları: normal, dar, geniş, özel">▭ Kenar boşlukları: Normal ▾</button>
       </div>
       <div class="tool-panel" data-panel="view">
         <button data-zoom="out" title="Uzaklaştır (Ctrl+−)">−</button>
         <button data-zoom="reset" class="zoom-label" title="Yakınlaştırmayı sıfırla (Ctrl+0)">100%</button>
         <button data-zoom="in" title="Yakınlaştır (Ctrl++)">+</button>
+        <span class="sep"></span>
+        <button data-wmenu="spell" id="spellBtn" title="Yazım denetimi: aç / kapat ve dil seçimi">✔ Yazım denetimi: Açık ▾</button>
       </div>
     </div>
     <div class="page-wrap">
-      <div id="editor" class="page" contenteditable="true" spellcheck="false"></div>
+      <div id="pageSheet" class="sheet">
+        <div id="wHeader" class="hf hf-head hidden" contenteditable="true" spellcheck="true" title="Üstbilgi"></div>
+        <div id="editor" class="page" contenteditable="true" spellcheck="true"></div>
+        <div id="wFooter" class="hf hf-foot hidden" contenteditable="true" spellcheck="true" title="Altbilgi"></div>
+        <div id="pgGuides" class="pg-guides" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div id="wStatus" class="wstatus">
+      <button id="wStats" class="wstats" title="Ayrıntıları göster">Sayfa ~1 · 0 kelime · 0 karakter</button>
+      <span class="spacer"></span>
+      <button data-zoom="out" title="Uzaklaştır (Ctrl+−)">−</button>
+      <button data-zoom="reset" class="zoom-label" title="Yakınlaştırmayı sıfırla (Ctrl+0)">100%</button>
+      <button data-zoom="in" title="Yakınlaştır (Ctrl++)">+</button>
     </div>
   </section>
 
@@ -156,10 +194,10 @@
     </div>
     <div class="formula-bar">
       <span id="cellName">A1</span>
-      <input id="formulaInput" type="text" placeholder="Hücre değeri veya formül (=A1+B1, =TOPLA(A1:A5), =ORTALAMA(B2:B9))">
+      <input id="formulaInput" type="text" spellcheck="false" placeholder="Hücre değeri veya formül (=A1+B1, =TOPLA(A1:A5), =ORTALAMA(B2:B9))">
     </div>
     <div id="gridWrap" class="grid-wrap">
-      <table id="grid"></table>
+      <table id="grid" spellcheck="false"></table>
       <div id="fillHandle" class="fill-handle hidden" title="Sürükle: seriyi doldur · Çift tık: komşu sütun kadar doldur"></div>
       <button id="dvArrow" class="dv-arrow hidden" type="button" tabindex="-1" title="Listeden seç (Alt+↓)">▾</button>
     </div>
@@ -214,6 +252,20 @@
     </form>
   </dialog>
 
+  <!-- Bağlantı diyaloğu (Word) -->
+  <dialog id="linkDlg">
+    <form method="dialog">
+      <h3>Bağlantı</h3>
+      <label>Görünen metin <input id="linkText" type="text" autocomplete="off"></label>
+      <label>Adres <input id="linkUrl" type="text" autocomplete="off" placeholder="https://… ya da ad@alan.com"></label>
+      <menu>
+        <button value="ok" class="primary">Tamam</button>
+        <button id="linkRemove" value="remove" class="hidden" formnovalidate>Bağlantıyı kaldır</button>
+        <button value="cancel" type="submit" formnovalidate>İptal</button>
+      </menu>
+    </form>
+  </dialog>
+
   <!-- Tablo ekleme diyaloğu (Word) -->
   <dialog id="tableDlg">
     <form method="dialog">
@@ -226,6 +278,25 @@
       <label class="check"><input id="tblHeader" type="checkbox" checked> İlk satır başlık (renkli)</label>
       <menu>
         <button value="ok" class="primary">Ekle</button>
+        <button value="cancel" type="submit" formnovalidate>İptal</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- Özel kenar boşlukları diyaloğu (Word) -->
+  <dialog id="marginDlg">
+    <form method="dialog">
+      <h3>Kenar boşlukları (cm)</h3>
+      <div class="row">
+        <label>Üst <input id="mgTop" type="number" min="0" max="30" step="0.01"></label>
+        <label>Alt <input id="mgBottom" type="number" min="0" max="30" step="0.01"></label>
+      </div>
+      <div class="row">
+        <label>Sol <input id="mgLeft" type="number" min="0" max="30" step="0.01"></label>
+        <label>Sağ <input id="mgRight" type="number" min="0" max="30" step="0.01"></label>
+      </div>
+      <menu>
+        <button value="ok" class="primary">Tamam</button>
         <button value="cancel" type="submit" formnovalidate>İptal</button>
       </menu>
     </form>
@@ -379,6 +450,29 @@
       </menu>
     </form>
   </dialog>
+
+  <!-- Excel yazdırma seçenekleri -->
+  <dialog id="printDlg">
+    <form method="dialog" id="printForm">
+      <h3 id="printTitle">Yazdırma seçenekleri</h3>
+      <label>Sayfa yönü
+        <select id="prOrient">
+          <option value="portrait">Dikey</option>
+          <option value="landscape">Yatay</option>
+        </select>
+      </label>
+      <label class="check"><input id="prFit" type="checkbox"> Tek sayfa genişliğine sığdır</label>
+      <label class="check"><input id="prGrid" type="checkbox" checked> Hücre kılavuz çizgilerini yazdır</label>
+      <p class="hint">Etkin sayfanın kullanılan alanı yazdırılır; gizli ve süzgeçle gizlenen satır / sütunlar atlanır.</p>
+      <menu>
+        <button value="ok" class="primary" id="printOk">Devam</button>
+        <button value="cancel" formnovalidate>İptal</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <!-- Baskı alanı (Excel): yalnızca baskı sırasında doldurulur ve görünür -->
+  <div id="printArea" aria-hidden="true"></div>
 
   <div id="status" class="status"></div>
 

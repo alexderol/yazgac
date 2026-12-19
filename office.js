@@ -762,9 +762,46 @@ async function writeExcel(filePath, sheets, connections = []) {
 
 // ---------- Word okuma / yazma ----------
 
-// Ham XML'i (renk, yazı tipi, tablo dolguları için) ve mammoth HTML'ini (yedek) birlikte döndürür
+// Bağlantı hedefi yalnızca http / https / mailto olabilir; başka şemalar (javascript:, file: ...) reddedilir.
+// "www." ile başlayan adrese https:// eklenir. Geçersizse null.
+function guvenliBaglanti(url) {
+  let u = String(url == null ? '' : url).trim();
+  if (!u || /[\s<>"]/.test(u) || u.length > 2048) return null;
+  if (/^www\./i.test(u)) u = 'https://' + u;
+  return /^(https?:\/\/[^/?#]+|mailto:[^\s@]+@[^\s@]+)/i.test(u) ? u : null;
+}
+
+const RESIM_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp' };
+const RESIM_TEK_LIMIT = 8 * 1024 * 1024, RESIM_TOPLAM_LIMIT = 40 * 1024 * 1024; // açılan belgeden alınacak resim sınırları
+const RESIM_SEC_LIMIT = 12 * 1024 * 1024;                                         // "Resim ekle" ile seçilebilecek en büyük dosya
+
+// Diskteki bir resim dosyasını dataURL olarak oku (desteklenmeyen tür / büyük dosya => { error })
+function readImageFile(filePath) {
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  if (!RESIM_MIME[ext]) return { error: 'Desteklenmeyen resim türü: .' + ext };
+  const st = fs.statSync(filePath);
+  if (st.size > RESIM_SEC_LIMIT) return { error: 'Resim çok büyük (en çok 12 MB)' };
+  return { name: path.basename(filePath), data: `data:${RESIM_MIME[ext]};base64,${fs.readFileSync(filePath).toString('base64')}` };
+}
+
+// word/_rels/document.xml.rels => { rId: { type, target, external } }
+function parseRels(xml) {
+  const out = {};
+  const re = /<Relationship\b[^>]*>/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    const tag = m[0];
+    const attr = (n) => { const a = tag.match(new RegExp('\\b' + n + '="([^"]*)"')); return a ? a[1] : ''; };
+    const id = attr('Id');
+    if (id) out[id] = { type: attr('Type').split('/').pop(), target: attr('Target').replace(/&amp;/g, '&'), external: /^external$/i.test(attr('TargetMode')) };
+  }
+  return out;
+}
+
+// Ham XML'i (renk, yazı tipi, tablo dolguları için) ve mammoth HTML'ini (yedek) birlikte döndürür.
+// images: { rId: dataURL } (word/media içindeki resimler), links: { rId: url } (dış köprüler, yalnızca güvenli şemalar)
 async function readWord(filePath) {
-  const out = { xml: null, numbering: null, html: '' };
+  const out = { xml: null, numbering: null, html: '', images: {}, links: {}, parts: {} };
   const JSZip = getJSZip();
   if (JSZip) {
     try {
@@ -773,6 +810,32 @@ async function readWord(filePath) {
       if (doc) out.xml = await doc.async('string');
       const num = zip.file('word/numbering.xml');
       if (num) out.numbering = await num.async('string');
+      const relFile = zip.file('word/_rels/document.xml.rels');
+      if (relFile && out.xml) {
+        const rels = parseRels(await relFile.async('string'));
+        let total = 0;
+        for (const [id, r] of Object.entries(rels)) {
+          if (r.type === 'hyperlink' && r.external) {
+            const u = guvenliBaglanti(r.target);
+            if (u) out.links[id] = u;
+          } else if ((r.type === 'header' || r.type === 'footer') && !r.external && out.xml.includes('"' + id + '"')) {
+            // Üstbilgi / altbilgi parçaları: { rId: { kind, xml } } (içlerindeki resim / köprü ilişkileri okunmaz)
+            const name = r.target.startsWith('/') ? r.target.slice(1) : path.posix.normalize('word/' + r.target);
+            const f = zip.file(name);
+            if (f) { const x = await f.async('string'); if (x.length < 2 * 1024 * 1024) out.parts[id] = { kind: r.type, xml: x }; }
+          } else if (r.type === 'image' && !r.external && out.xml.includes('"' + id + '"')) {
+            const ext = path.extname(r.target).slice(1).toLowerCase();
+            if (!RESIM_MIME[ext]) continue; // emf / wmf / svg tarayıcıda gösterilemez
+            const name = r.target.startsWith('/') ? r.target.slice(1) : path.posix.normalize('word/' + r.target);
+            const f = zip.file(name);
+            if (!f) continue;
+            const buf = await f.async('nodebuffer');
+            if (buf.length > RESIM_TEK_LIMIT || total + buf.length > RESIM_TOPLAM_LIMIT) continue;
+            total += buf.length;
+            out.images[id] = `data:${RESIM_MIME[ext]};base64,${buf.toString('base64')}`;
+          }
+        }
+      }
     } catch { out.xml = null; }
   }
   try {
@@ -785,8 +848,18 @@ async function readWord(filePath) {
 }
 
 function makeRun(r) {
-  const { TextRun, ShadingType } = getDocx();
+  const { TextRun, ShadingType, ImageRun, PageNumber } = getDocx();
+  if (r.img) {
+    // Resim: data = base64 (önek yok), type = png | jpg | gif | bmp, w/h piksel
+    return new ImageRun({
+      type: r.img.type,
+      data: Buffer.from(r.img.data, 'base64'),
+      transformation: { width: Math.max(1, Math.round(r.img.w)), height: Math.max(1, Math.round(r.img.h)) },
+    });
+  }
   const o = { text: r.text || '', bold: !!r.bold, italics: !!r.italic, strike: !!r.strike };
+  // Alan çipi (üstbilgi / altbilgi): sayfa numarası ya da toplam sayfa
+  if (r.fld === 'page' || r.fld === 'pages') { delete o.text; o.children = [r.fld === 'pages' ? PageNumber.TOTAL_PAGES : PageNumber.CURRENT]; }
   if (r.underline) o.underline = {};
   let font = r.font || null;
   if (r.light) { const base = font || DEFAULT_FONT; if (LIGHT_FONTS.includes(base)) font = `${base} Light`; }
@@ -794,13 +867,38 @@ function makeRun(r) {
   if (r.size) o.size = Math.round(r.size * 2);
   if (r.color) o.color = hex6(r.color);
   if (r.fill) o.shading = { type: ShadingType.CLEAR, color: 'auto', fill: hex6(r.fill) };
+  if (r.sup) o.superScript = true;
+  else if (r.sub) o.subScript = true;
   return new TextRun(o);
 }
 
+// Bir paragrafın run'larını üretir; art arda aynı bağlantıya ait run'lar tek ExternalHyperlink olur
+function makeRuns(runs) {
+  const { ExternalHyperlink, TextRun } = getDocx();
+  const out = [];
+  let i = 0;
+  while (i < runs.length) {
+    const link = guvenliBaglanti(runs[i].link);
+    if (!link) { out.push(makeRun(runs[i])); i++; continue; }
+    const kids = [];
+    while (i < runs.length && guvenliBaglanti(runs[i].link) === link) {
+      const r = runs[i];
+      // Word'ün köprü görünümü: renk ve altı çizgi açıkça yazılır (biçim yoksa)
+      kids.push(makeRun(r.img ? r : { ...r, color: r.color || '#0563C1', underline: true }));
+      i++;
+    }
+    out.push(new ExternalHyperlink({ link, children: kids }));
+  }
+  return out.length ? out : [new TextRun('')];
+}
+
+const pt20 = (pt) => Math.round(Number(pt) * 20);
+
 function makeParagraph(b) {
-  const { Paragraph, TextRun, HeadingLevel, AlignmentType } = getDocx();
-  const runs = (b.runs || []).map(makeRun);
-  const opts = { children: runs.length ? runs : [new TextRun('')] };
+  const { Paragraph, PageBreak, HeadingLevel, AlignmentType, BorderStyle, LineRuleType } = getDocx();
+  if (b.pageBreak) return new Paragraph({ children: [new PageBreak()] });
+  if (b.hr) return new Paragraph({ children: [], border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: '444444', space: 1 } } });
+  const opts = { children: makeRuns(b.runs || []) };
   if (b.heading === 1) opts.heading = HeadingLevel.HEADING_1;
   else if (b.heading === 2) opts.heading = HeadingLevel.HEADING_2;
   else if (b.heading === 3) opts.heading = HeadingLevel.HEADING_3;
@@ -809,37 +907,118 @@ function makeParagraph(b) {
   else if (b.align === 'justify') opts.alignment = AlignmentType.JUSTIFIED;
   if (b.list === 'bullet') opts.bullet = { level: 0 };
   else if (b.list === 'number') opts.numbering = { reference: 'numaralar', level: 0 };
+  // Aralık: yalnızca açıkça belirtilen değerler yazılır (belgenin varsayılanı bozulmaz)
+  const sp = {};
+  if (b.lineMult > 0) { sp.line = Math.round(b.lineMult * 240); sp.lineRule = LineRuleType.AUTO; }
+  else if (b.linePt > 0) { sp.line = pt20(b.linePt); sp.lineRule = b.lineRule === 'exact' ? LineRuleType.EXACT : LineRuleType.AT_LEAST; }
+  if (b.before != null) sp.before = pt20(b.before);
+  if (b.after != null) sp.after = pt20(b.after);
+  if (Object.keys(sp).length) opts.spacing = sp;
+  // Girinti (pt). Listelerde numaralamanın kendi girintisi (720 / asılı 360) üzerine eklenir
+  const left = Number(b.indLeft) || 0, first = Number(b.indFirst) || 0;
+  if (b.list) {
+    if (left > 0) opts.indent = { left: 720 + pt20(left), hanging: 360 };
+  } else if (left || first) {
+    opts.indent = {};
+    if (left > 0) opts.indent.left = pt20(left);
+    if (first > 0) opts.indent.firstLine = pt20(first);
+    else if (first < 0) opts.indent.hanging = pt20(-first);
+  }
   return new Paragraph(opts);
 }
 
-function makeTable(t) {
-  const { Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType, Paragraph } = getDocx();
+// Sayfa ölçüsü (twips): { w, h, mt, mr, mb, ml }. Geçersiz değerler A4 dikey / 2,5 cm'ye döner.
+const SAYFA_VARSAYILAN = { w: 11906, h: 16838, mt: 1417, mr: 1417, mb: 1417, ml: 1417 };
+function sayfaOlcusu(p) {
+  const o = { ...SAYFA_VARSAYILAN };
+  if (p && typeof p === 'object') {
+    const n = (v, lo, hi) => { v = Math.round(Number(v)); return Number.isFinite(v) && v >= lo && v <= hi ? v : null; };
+    o.w = n(p.w, 2000, 60000) || o.w;
+    o.h = n(p.h, 2000, 60000) || o.h;
+    ['mt', 'mr', 'mb', 'ml'].forEach((k) => { const v = n(p[k], 0, 20000); if (v != null) o[k] = v; });
+  }
+  // Kenar boşlukları sayfayı tüketmesin (en az 1 cm içerik kalsın)
+  if (o.ml + o.mr > o.w - 567) { o.ml = SAYFA_VARSAYILAN.ml; o.mr = SAYFA_VARSAYILAN.mr; }
+  if (o.mt + o.mb > o.h - 567) { o.mt = SAYFA_VARSAYILAN.mt; o.mb = SAYFA_VARSAYILAN.mb; }
+  return o;
+}
+
+// Tablo: rows = satır başına yalnızca "köken" hücreler ({ paras, fill, colspan, rowspan, va }); cols = ızgara sütun genişlikleri (twips)
+function makeTable(t, icerikTw) {
+  const { Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType, Paragraph, VerticalMergeType, VerticalAlign, TableLayoutType } = getDocx();
   const side = { style: BorderStyle.SINGLE, size: 4, color: hex6(t.border || '#999999') };
-  const colCount = Math.max(...t.rows.map((cells) => cells.reduce((n, c) => n + (c.colspan || 1), 0)));
-  const rows = t.rows.map((cells, ri) => {
-    const children = cells.map((cell) => {
-      const o = {
-        children: (cell.paras && cell.paras.length ? cell.paras : [{ runs: [] }]).map(makeParagraph),
-      };
-      if (cell.fill) o.shading = { type: ShadingType.CLEAR, color: 'auto', fill: hex6(cell.fill) };
-      if (cell.colspan > 1) o.columnSpan = cell.colspan;
-      return new TableCell(o);
+  // Izgara yerleşimi: occ[r][c] = { cell, r0, c0, cs } (hücrenin kapladığı her yuva)
+  const occ = t.rows.map(() => []);
+  t.rows.forEach((cells, r) => {
+    let c = 0;
+    cells.forEach((cell) => {
+      while (occ[r][c]) c++;
+      const cs = Math.max(1, cell.colspan || 1);
+      const rs = Math.max(1, Math.min(cell.rowspan || 1, t.rows.length - r));
+      const ref = { cell, r0: r, c0: c, cs, rs };
+      for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) occ[r + i][c + j] = ref;
+      c += cs;
     });
-    // Eksik hücreleri boşla tamamla (satırlar eşit uzunlukta olsun)
-    const have = cells.reduce((n, c) => n + (c.colspan || 1), 0);
-    for (let i = have; i < colCount; i++) children.push(new TableCell({ children: [new Paragraph('')] }));
-    return new TableRow({ children, tableHeader: ri === 0 && !!t.header });
+  });
+  const colCount = Math.max(1, ...occ.map((row) => row.length));
+  let cols = Array.isArray(t.cols) && t.cols.length === colCount && t.cols.every((w) => w > 0) ? t.cols.map((w) => Math.round(w)) : null;
+  if (!cols) cols = Array.from({ length: colCount }, () => Math.max(300, Math.floor(icerikTw / colCount)));
+  const span = (c0, cs) => cols.slice(c0, c0 + cs).reduce((a, b) => a + b, 0);
+  const rows = t.rows.map((_cells, r) => {
+    const children = [];
+    for (let c = 0; c < colCount;) {
+      const ref = occ[r][c];
+      if (!ref) { children.push(new TableCell({ children: [new Paragraph('')], width: { size: cols[c], type: WidthType.DXA } })); c++; continue; }
+      const { cell, cs, rs } = ref;
+      const o = { width: { size: span(ref.c0, cs), type: WidthType.DXA } };
+      if (cs > 1) o.columnSpan = cs;
+      if (ref.r0 < r) { // üstteki hücrenin devamı
+        o.verticalMerge = VerticalMergeType.CONTINUE;
+        o.children = [new Paragraph('')];
+      } else {
+        o.children = (cell.paras && cell.paras.length ? cell.paras : [{ runs: [] }]).map(makeParagraph);
+        if (rs > 1) o.verticalMerge = VerticalMergeType.RESTART;
+        if (cell.fill) o.shading = { type: ShadingType.CLEAR, color: 'auto', fill: hex6(cell.fill) };
+      }
+      if (cell.va === 'center') o.verticalAlign = VerticalAlign.CENTER;
+      else if (cell.va === 'bottom') o.verticalAlign = VerticalAlign.BOTTOM;
+      else if (cell.va === 'top') o.verticalAlign = VerticalAlign.TOP;
+      children.push(new TableCell(o));
+      c += cs;
+    }
+    return new TableRow({ children, tableHeader: r === 0 && !!t.header });
   });
   return new Table({
     rows,
-    width: { size: 100, type: WidthType.PERCENTAGE },
+    width: { size: cols.reduce((a, b) => a + b, 0), type: WidthType.DXA },
+    columnWidths: cols,
+    layout: TableLayoutType.FIXED,
     borders: { top: side, bottom: side, left: side, right: side, insideHorizontal: side, insideVertical: side },
   });
 }
 
-function buildDocx(blocks) {
-  const { Document, Paragraph, LevelFormat, AlignmentType } = getDocx();
-  const children = blocks.map((b) => (b.table ? makeTable(b.table) : makeParagraph(b)));
+// opts: { page: { w, h, mt, mr, mb, ml } (twips), header: bloklar | null, footer: bloklar | null }
+function buildDocx(blocks, opts = {}) {
+  const { Document, Paragraph, LevelFormat, AlignmentType, PageOrientation, Header, Footer } = getDocx();
+  const pg = sayfaOlcusu(opts.page);
+  const icerikTw = pg.w - pg.ml - pg.mr;
+  const children = blocks.map((b) => (b.table ? makeTable(b.table, icerikTw) : makeParagraph(b)));
+  const hf = (bl) => {
+    const ps = (Array.isArray(bl) ? bl : []).filter((b) => !b.table).map(makeParagraph);
+    return ps.length ? ps : null;
+  };
+  const hdr = hf(opts.header), ftr = hf(opts.footer);
+  // docx kütüphanesi yatay yönde width / height'ı çevirerek yazar (w:w = height): her zaman (kısa, uzun) verilir
+  const landscape = pg.w > pg.h;
+  const properties = {
+    page: {
+      size: { width: Math.min(pg.w, pg.h), height: Math.max(pg.w, pg.h), orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
+      margin: { top: pg.mt, right: pg.mr, bottom: pg.mb, left: pg.ml },
+    },
+  };
+  const section = { properties, children: children.length ? children : [new Paragraph('')] };
+  if (hdr) section.headers = { default: new Header({ children: hdr }) };
+  if (ftr) section.footers = { default: new Footer({ children: ftr }) };
   return new Document({
     numbering: {
       config: [{
@@ -853,14 +1032,14 @@ function buildDocx(blocks) {
         }],
       }],
     },
-    sections: [{ children: children.length ? children : [new Paragraph('')] }],
+    sections: [section],
   });
 }
 
-async function writeWord(filePath, blocks) {
-  const doc = buildDocx(blocks);
+async function writeWord(filePath, blocks, opts = {}) {
+  const doc = buildDocx(blocks, opts);
   const buffer = await getDocx().Packer.toBuffer(doc);
   fs.writeFileSync(filePath, buffer);
 }
 
-module.exports = { readExcel, writeExcel, readWord, writeWord, buildDocx, parseNumber };
+module.exports = { readExcel, writeExcel, readWord, writeWord, buildDocx, parseNumber, guvenliBaglanti, readImageFile };

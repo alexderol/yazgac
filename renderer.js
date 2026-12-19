@@ -5,6 +5,8 @@
 const bridge = window.api || {
   openFile: async () => null,
   saveFile: async () => null,
+  pickImage: async () => null, // düz tarayıcıda <input type=file> kullanılır
+  openExternal: async (url) => { window.open(url, '_blank', 'noopener'); return { ok: true }; },
   confirm: async (msg) => (window.confirm(msg) ? 1 : 2),
   message: async (o) => (window.confirm(o.message) ? 0 : 1),
   sqlRun: async () => ({ error: 'SQL Server erişimi yalnızca masaüstü uygulamada çalışır' }),
@@ -15,6 +17,17 @@ const bridge = window.api || {
   onOpenPath: () => {},
   onRequestClose: () => {},
   closeNow: () => {},
+  printDoc: async () => { window.print(); return { ok: true }; },
+  getSettings: async () => ({ yazim: { acik: true, diller: ['tr', 'en-US'] } }),
+  setSpell: async () => ({ yazim: { acik: true, diller: ['tr', 'en-US'] } }),
+  addToDictionary: async () => false,
+  replaceMisspelling: () => {},
+  nativeContext: () => {},
+  onContextInfo: () => {},
+  recoveryWrite: async () => ({ skipped: true }),
+  recoveryDelete: async () => false,
+  recoveryList: async () => [],
+  recoveryGet: async () => ({ error: 'Yalnızca masaüstü uygulamada' }),
 };
 
 // Yazı tipleri ve boyutlar (her iki editörde ortak)
@@ -49,7 +62,11 @@ const HIGHLIGHT_NAMES = {
   darkYellow: '#808000', darkGray: '#808080', lightGray: '#c0c0c0', black: '#000000', white: '#ffffff',
 };
 
+// Sayfa düzeni: ölçüler twips (1 px = 15 twips = 1/96 inç; 1 cm ≈ 567 twips). w > h => yatay.
+const PAGE_A4 = { w: 11906, h: 16838, mt: 1417, mr: 1417, mb: 1417, ml: 1417 };
+
 const state = {
+  page: { ...PAGE_A4 }, // word: etkin sayfa düzeni (üstbilgi / altbilgi içerikleri #wHeader / #wFooter içindedir)
   mode: 'start',       // 'start' | 'word' | 'excel'
   path: null,
   dirty: false,
@@ -66,6 +83,10 @@ const state = {
 const $ = (sel) => document.querySelector(sel);
 const screens = { start: $('#start'), word: $('#word'), excel: $('#excel') };
 const editor = $('#editor');
+const pageSheet = $('#pageSheet');
+const wHeader = $('#wHeader');
+const wFooter = $('#wFooter');
+const pgGuides = $('#pgGuides');
 const grid = $('#grid');
 const gridWrap = $('#gridWrap');
 const sheetTabs = $('#sheetTabs');
@@ -97,13 +118,15 @@ function fileName() {
 
 function updateTitle() {
   const name = fileName();
-  const title = name ? `${state.dirty ? '• ' : ''}${name} — Yazgaç` : 'Yazgaç';
+  const title = name ? `${state.dirty ? '• ' : ''}${name}${state.recovered ? ' (kurtarıldı)' : ''} — Yazgaç` : 'Yazgaç';
   bridge.setTitle(title);
 }
 
 function setDirty(v) {
   state.dirty = v;
+  if (!v) state.recovered = false;
   updateTitle();
+  recoveryNote(v);
 }
 
 function showScreen(mode) {
@@ -114,7 +137,8 @@ function showScreen(mode) {
   updateTitle();
   applyZoom();
   if (mode === 'excel') { ensureFilled(); applyFreezeOffsets(); refreshXlToolbar(); }
-  if (mode === 'word') refreshToolbar();
+  if (mode === 'word') { refreshToolbar(); scheduleWordStats(30); }
+  if (mode === 'start') refreshRecoveryBox();
 }
 
 // Kaydedilmemiş değişiklik varsa sor. true => devam et
@@ -269,11 +293,12 @@ function hidePalette() { paletteEl.classList.add('hidden'); paletteOwner = null;
 // ===================== Yakınlaştırma =====================
 
 function applyZoom() {
-  editor.style.zoom = state.zoom.word;
+  pageSheet.style.zoom = state.zoom.word;
   grid.style.zoom = state.zoom.excel;
   document.querySelectorAll('#word .zoom-label').forEach((b) => { b.textContent = `${Math.round(state.zoom.word * 100)}%`; });
   document.querySelectorAll('#excel .zoom-label').forEach((b) => { b.textContent = `${Math.round(state.zoom.excel * 100)}%`; });
   hideNoteTip();
+  if (state.mode === 'word') scheduleGuides();
   if (state.mode === 'excel') { positionFillHandle(); positionDvArrow(); }
 }
 
@@ -311,14 +336,15 @@ function showOpened(res) {
   if (res.error) { showStatus(res.error, 4000); return; }
   state.path = res.path;
   if (res.type === 'word') {
-    let html = res.html || '';
+    let doc = { html: res.html || '' };
     if (res.xml) {
-      try { html = docxToHtml(res.xml, res.numbering); } catch (err) { console.warn('docx ayrıştırma başarısız, mammoth çıktısı kullanılıyor', err); }
+      try { doc = docxToHtml(res.xml, res.numbering, { images: res.images, links: res.links, parts: res.parts }); } catch (err) { console.warn('docx ayrıştırma başarısız, mammoth çıktısı kullanılıyor', err); }
     }
-    editor.innerHTML = html || '<p><br></p>';
-    editor.querySelectorAll('table').forEach((t) => { if (!t.classList.contains('wtbl')) decorateForeignTable(t); });
+    loadWordDoc(doc);
     showScreen('word');
+    applyPage();
     editor.focus();
+    if (doc.notes && doc.notes.length) { setDirty(false); showStatus(`Açıldı: ${fileName()} (${doc.notes.join('; ')})`, 6000); return; }
   } else {
     state.connections = (res.connections || []).map((c) => ({ ...c }));
     loadSheets(res.sheets);
@@ -332,8 +358,9 @@ function showOpened(res) {
 async function newWord() {
   if (!(await confirmDiscard())) return;
   state.path = null;
-  editor.innerHTML = '<p><br></p>';
+  loadWordDoc({ html: '' });
   showScreen('word');
+  applyPage();
   setDirty(false);
   editor.focus();
 }
@@ -350,7 +377,13 @@ async function newExcel() {
 async function save(saveAs) {
   if (state.mode === 'start') return false;
   const payload = { type: state.mode, path: state.path, saveAs };
-  if (state.mode === 'word') payload.blocks = htmlToBlocks(editor);
+  if (state.mode === 'word') {
+    clearCellSel();
+    payload.blocks = htmlToBlocks(editor);
+    payload.page = { ...state.page };
+    payload.header = hfBlocks(wHeader);
+    payload.footer = hfBlocks(wFooter);
+  }
   else { payload.sheets = trimmedSheets(); payload.connections = state.connections.map((c) => ({ ...c, mashup: undefined })); }
   const res = await bridge.saveFile(payload);
   if (!res) return false;
@@ -391,7 +424,59 @@ function firstFamily(v) {
   return f || null;
 }
 
-const BLANK_FMT = { bold: false, italic: false, underline: false, strike: false, light: false, font: null, size: null, color: null, fill: null };
+const BLANK_FMT = { bold: false, italic: false, underline: false, strike: false, light: false, sup: false, sub: false, link: null, font: null, size: null, color: null, fill: null };
+
+// Bağlantı hedefi: yalnızca http / https / mailto (main.js ve office.js'teki guvenliBaglanti ile aynı kural)
+function safeHref(url) {
+  let u = String(url == null ? '' : url).trim();
+  if (!u || /[\s<>"]/.test(u) || u.length > 2048) return null;
+  if (/^www\./i.test(u)) u = 'https://' + u;
+  return /^(https?:\/\/[^/?#]+|mailto:[^\s@]+@[^\s@]+)/i.test(u) ? u : null;
+}
+
+const IMG_SRC_RE = /^data:image\/(png|jpe?g|gif|bmp|webp);base64,[A-Za-z0-9+/=]+$/i;
+const px = (v) => { const m = String(v || '').match(/^(-?[\d.]+)px$/); return m ? parseFloat(m[1]) : null; };
+const ptOf = (v) => { const m = String(v || '').match(/^(-?[\d.]+)(pt|px)$/); return m ? parseFloat(m[1]) * (m[2] === 'px' ? 0.75 : 1) : null; };
+
+// <img> => { type, data (base64), w, h (px) }; veri URL'si değilse ya da bozuksa null.
+// Word'ün yazamayacağı türler (webp ...) yüklü görüntüden canvas ile PNG'ye çevrilir.
+function imgToRun(el) {
+  const src = el.getAttribute('src') || '';
+  const m = src.match(/^data:image\/(png|jpe?g|gif|bmp|webp);base64,(.+)$/i);
+  if (!m || !IMG_SRC_RE.test(src)) return null;
+  let type = m[1].toLowerCase().replace('jpeg', 'jpg'), data = m[2];
+  const nw = el.naturalWidth || 0, nh = el.naturalHeight || 0;
+  let w = px(el.style.width) || Number(el.getAttribute('width')) || nw;
+  let h = px(el.style.height) || Number(el.getAttribute('height')) || nh;
+  if (!w || !h) { if (!nw || !nh) return null; w = w || nw; h = h || (w * nh) / nw; }
+  const maxW = pageContentPx();
+  if (w > maxW && !px(el.style.width)) { h = (h * maxW) / w; w = maxW; }
+  if (type === 'webp') {
+    if (!nw) return null;
+    const c = document.createElement('canvas');
+    c.width = nw; c.height = nh;
+    c.getContext('2d').drawImage(el, 0, 0);
+    data = c.toDataURL('image/png').split(',')[1];
+    type = 'png';
+  }
+  return { type, data, w, h };
+}
+
+// Paragrafın açıkça yazılmış aralık / girinti değerleri (yalnızca satır içi stil; varsayılanlar yazılmaz)
+function spacingOf(el) {
+  const st = el.style, o = {};
+  const lh = st.lineHeight;
+  if (lh && lh !== 'normal') {
+    if (/^[\d.]+$/.test(lh)) o.lineMult = parseFloat(lh);
+    else { const v = ptOf(lh); if (v > 0) { o.linePt = v; o.lineRule = el.dataset.lr === 'exact' ? 'exact' : 'atLeast'; } }
+  }
+  const mt = ptOf(st.marginTop), mb = ptOf(st.marginBottom), ml = ptOf(st.marginLeft), ti = ptOf(st.textIndent);
+  if (mt != null && mt >= 0) o.before = Math.round(mt * 10) / 10;
+  if (mb != null && mb >= 0) o.after = Math.round(mb * 10) / 10;
+  if (ml != null && ml > 0) o.indLeft = Math.round(ml * 10) / 10;
+  if (ti != null && ti !== 0) o.indFirst = Math.round(ti * 10) / 10;
+  return o;
+}
 
 // Düzenleyicinin HTML içeriğini basit paragraf/tablo bloklarına çevirir.
 function htmlToBlocks(root) {
@@ -407,6 +492,9 @@ function htmlToBlocks(root) {
     if (tag === 'u') f.underline = true;
     if (tag === 's' || tag === 'strike' || tag === 'del') f.strike = true;
     if (tag === 'mark') f.fill = f.fill || '#ffff00';
+    if (tag === 'sup') { f.sup = true; f.sub = false; }
+    if (tag === 'sub') { f.sub = true; f.sup = false; }
+    if (tag === 'a') { const h = safeHref(el.getAttribute('href')); if (h) f.link = h; }
     if (tag === 'font') {
       if (el.getAttribute('face')) f.font = firstFamily(el.getAttribute('face'));
       if (el.getAttribute('color')) f.color = toHex(el.getAttribute('color'));
@@ -424,6 +512,9 @@ function htmlToBlocks(root) {
       if (td.includes('line-through')) f.strike = true;
       if (td === 'none') { f.underline = false; f.strike = false; }
     }
+    if (cs.verticalAlign === 'super') { f.sup = true; f.sub = false; }
+    else if (cs.verticalAlign === 'sub') { f.sub = true; f.sup = false; }
+    else if (cs.verticalAlign === 'baseline') { f.sup = false; f.sub = false; }
     if (cs.fontFamily) f.font = firstFamily(cs.fontFamily);
     if (cs.fontSize) { const pt = cssSizeToPt(cs.fontSize); if (pt) f.size = pt; }
     if (cs.color) f.color = toHex(cs.color);
@@ -438,6 +529,11 @@ function htmlToBlocks(root) {
     if (r.size && r.size !== DEFAULT_SIZE) out.size = r.size;
     if (r.color && r.color !== '#222222' && r.color !== '#000000') out.color = r.color;
     if (r.fill && r.fill !== '#ffffff') out.fill = r.fill;
+    if (r.sup) out.sup = true;
+    if (r.sub) out.sub = true;
+    if (r.link) out.link = r.link;
+    if (r.img) out.img = r.img;
+    if (r.fld) out.fld = r.fld;
     return out;
   }
 
@@ -452,6 +548,9 @@ function htmlToBlocks(root) {
       if (ch.nodeType !== Node.ELEMENT_NODE) return;
       const tag = ch.tagName.toLowerCase();
       if (tag === 'br') { runs.push({ text: '\n', ...fmt }); return; }
+      if (tag === 'img') { const im = imgToRun(ch); if (im) runs.push({ text: '', img: im, ...fmt }); return; }
+      if (ch.dataset && (ch.dataset.fld === 'page' || ch.dataset.fld === 'pages')) { runs.push({ ...runFmt(ch, fmt), text: '', fld: ch.dataset.fld }); return; } // alan çipi (sayfa no)
+      if (tag === 'hr' || ch.classList.contains('pgbrk')) return; // paragraf içinde anlamsız
       if (tag === 'table') return; // iç içe tablo desteklenmiyor
       const isBlock = /^(p|div|h[1-6]|li|ul|ol|blockquote)$/.test(tag);
       collectRuns(ch, runFmt(ch, fmt), runs);
@@ -479,7 +578,7 @@ function htmlToBlocks(root) {
   function pushBlock(el, opts) {
     const runs = [];
     collectRuns(el, baseFmt(el), runs);
-    blocks.push({ runs: trimTrailingBreak(runs.filter((r) => r.text !== '')).map(cleanRun), ...opts });
+    blocks.push({ runs: trimTrailingBreak(runs.filter((r) => r.text !== '' || r.img || r.fld)).map(cleanRun), ...opts });
   }
 
   function alignOf(el) {
@@ -488,35 +587,71 @@ function htmlToBlocks(root) {
     return 'left';
   }
 
+  // Hücre içeriği => paragraflar (hizalama, aralık, girinti ve liste dahil; normal paragraf modeliyle aynı alanlar)
+  function cellParas(td) {
+    const tdFmt = baseFmt(td), tdAlign = alignOf(td);
+    const paras = [];
+    function emit(el, fmt, opts) {
+      const runs = [];
+      collectRuns(el, fmt, runs);
+      trimTrailingBreak(runs);
+      let cur = { ...opts, runs: [] };
+      runs.forEach((r) => {
+        if (r.img || r.fld) { cur.runs.push(cleanRun(r)); return; }
+        r.text.split('\n').forEach((part, i) => {
+          if (i > 0) { paras.push(cur); cur = { ...opts, runs: [] }; }
+          if (part) cur.runs.push(cleanRun({ ...r, text: part }));
+        });
+      });
+      paras.push(cur);
+    }
+    let group = [];
+    const flushGroup = () => {
+      const g = group; group = [];
+      if (!g.length) return;
+      const tmp = document.createElement('div');
+      g.forEach((n) => tmp.appendChild(n.cloneNode(true)));
+      if (!tmp.textContent.trim() && !tmp.querySelector('img, br, [data-fld]')) return;
+      emit(tmp, tdFmt, { align: tdAlign });
+    };
+    [...td.childNodes].forEach((n) => {
+      if (n.nodeType === Node.ELEMENT_NODE && /^(p|div|h[1-6]|blockquote)$/i.test(n.tagName)) {
+        flushGroup();
+        const a = alignOf(n);
+        emit(n, runFmt(n, tdFmt), { align: a !== 'left' ? a : tdAlign, ...spacingOf(n) });
+      } else if (n.nodeType === Node.ELEMENT_NODE && /^(ul|ol)$/i.test(n.tagName)) {
+        flushGroup();
+        [...n.children].filter((li) => li.tagName === 'LI').forEach((li) => {
+          const a = alignOf(li);
+          emit(li, runFmt(li, tdFmt), { align: a !== 'left' ? a : tdAlign, ...spacingOf(li), list: n.tagName === 'UL' ? 'bullet' : 'number' });
+        });
+      } else if (n.nodeType === Node.TEXT_NODE || n.nodeType === Node.ELEMENT_NODE) group.push(n);
+    });
+    flushGroup();
+    if (!paras.length) paras.push({ runs: [], align: tdAlign });
+    return paras;
+  }
+
   function tableBlock(table) {
     const rows = [];
     let header = table.dataset.header !== '0';
     [...table.rows].forEach((tr) => {
       const cells = [...tr.cells].map((td) => {
-        const runs = trimTrailingBreak([]);
-        collectRuns(td, baseFmt(td), runs);
-        trimTrailingBreak(runs);
-        // Satır sonlarına göre paragraflara ayır
-        const paras = [{ runs: [], align: alignOf(td) }];
-        runs.forEach((r) => {
-          const parts = r.text.split('\n');
-          parts.forEach((p, i) => {
-            if (i > 0) paras.push({ runs: [], align: alignOf(td) });
-            if (p) paras[paras.length - 1].runs.push(cleanRun({ ...r, text: p }));
-          });
-        });
-        const cell = { paras, fill: toHex(td.style.backgroundColor) };
-        const span = Number(td.getAttribute('colspan') || 1);
-        if (span > 1) cell.colspan = span;
+        const cell = { paras: cellParas(td), fill: toHex(td.style.backgroundColor) };
+        if (td.colSpan > 1) cell.colspan = td.colSpan;
+        if (td.rowSpan > 1) cell.rowspan = td.rowSpan;
+        const va = td.style.verticalAlign;
+        if (va === 'middle') cell.va = 'center'; else if (va === 'bottom') cell.va = 'bottom';
         return cell;
       });
-      if (cells.length) rows.push(cells);
+      rows.push(cells); // hücresiz (yalnızca üstteki birleşik hücrelerin kapladığı) satırlar da korunur
     });
     if (!rows.length) return;
     if (table.dataset.header === undefined) header = false;
     const firstTd = table.querySelector('td, th');
     const border = (firstTd && toHex(firstTd.style.borderColor || firstTd.style.borderTopColor)) || toHex(table.dataset.border) || '#999999';
-    blocks.push({ table: { rows, border, header, style: table.dataset.style || null } });
+    const widths = measureCols(table);
+    blocks.push({ table: { rows, border, header, style: table.dataset.style || null, cols: widths ? widths.map((w) => Math.round(w * 15)) : null } });
   }
 
   function walk(node, inherited) {
@@ -530,23 +665,32 @@ function htmlToBlocks(root) {
       }
       if (ch.nodeType !== Node.ELEMENT_NODE) return;
       const tag = ch.tagName.toLowerCase();
-      if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
-        pushBlock(ch, { heading: Number(tag[1]), align: alignOf(ch), ...(inherited.list ? { list: inherited.list } : {}) });
+      if (ch.classList.contains('pgbrk')) {
+        blocks.push({ pageBreak: true });
+      } else if (tag === 'hr') {
+        blocks.push({ hr: true });
+      } else if (tag === 'img') {
+        const im = imgToRun(ch);
+        if (im) blocks.push({ runs: [cleanRun({ ...BLANK_FMT, text: '', img: im })], align: inherited.align || 'left' });
+      } else if (tag === 'h1' || tag === 'h2' || tag === 'h3') {
+        pushBlock(ch, { heading: Number(tag[1]), align: alignOf(ch), ...spacingOf(ch), ...(inherited.list ? { list: inherited.list } : {}) });
       } else if (tag === 'ul' || tag === 'ol') {
         walk(ch, { list: tag === 'ul' ? 'bullet' : 'number' });
       } else if (tag === 'li') {
         // li içinde blok var mı?
         const hasBlock = [...ch.children].some((c) => /^(p|div|h[1-6]|ul|ol)$/i.test(c.tagName));
         if (hasBlock) walk(ch, inherited);
-        else pushBlock(ch, { align: alignOf(ch), list: inherited.list });
+        else pushBlock(ch, { align: alignOf(ch), ...spacingOf(ch), list: inherited.list });
       } else if (tag === 'table') {
         tableBlock(ch);
       } else if (tag === 'p' || tag === 'div' || tag === 'blockquote' || /^h[4-6]$/.test(tag)) {
-        const hasBlock = [...ch.children].some((c) => /^(p|div|h[1-6]|ul|ol|table)$/i.test(c.tagName));
+        const hasBlock = [...ch.children].some((c) => /^(p|div|h[1-6]|ul|ol|table|hr)$/i.test(c.tagName) || c.classList.contains('pgbrk'));
         if (hasBlock) walk(ch, { ...inherited, align: alignOf(ch) });
-        else pushBlock(ch, { align: alignOf(ch), ...(inherited.list ? { list: inherited.list } : {}) });
+        else pushBlock(ch, { align: alignOf(ch), ...spacingOf(ch), ...(inherited.list ? { list: inherited.list } : {}) });
       } else if (tag === 'br') {
         blocks.push({ runs: [] });
+      } else if (ch.dataset && (ch.dataset.fld === 'page' || ch.dataset.fld === 'pages')) {
+        blocks.push({ runs: [cleanRun({ ...BLANK_FMT, text: '', fld: ch.dataset.fld })], align: inherited.align || 'left' }); // kökte kalmış alan çipi
       } else {
         // span, b, i, a vs. doğrudan kökte: tek paragraf olarak al
         pushBlock(ch, { align: inherited.align || 'left', ...(inherited.list ? { list: inherited.list } : {}) });
@@ -559,9 +703,10 @@ function htmlToBlocks(root) {
   // Satır sonları (\n) içeren run'ları ayrı paragraflara böl
   const out = [];
   blocks.forEach((b) => {
-    if (b.table || !b.runs.some((r) => r.text.includes('\n'))) { out.push(b); return; }
+    if (b.table || b.hr || b.pageBreak || !b.runs.some((r) => r.text.includes('\n'))) { out.push(b); return; }
     let cur = { ...b, runs: [] };
     b.runs.forEach((r) => {
+      if (r.img || r.fld) { cur.runs.push(r); return; }
       const parts = r.text.split('\n');
       parts.forEach((p, i) => {
         if (i > 0) { out.push(cur); cur = { ...b, runs: [] }; }
@@ -599,23 +744,82 @@ function parseNumbering(numXml) {
   return map;
 }
 
-function docxToHtml(xml, numXml) {
+const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+const IMG_MAX_W = 634; // yedek: varsayılan sayfa içerik genişliği (px)
+const PB_MARK = '\u0001PB\u0001'; // satır içi sayfa sonu yer tutucusu (paragraf bölünürken kullanılır)
+const PGBRK_HTML = '<div class="pgbrk" contenteditable="false" data-pgbrk="1"></div>';
+
+// Sayfa düzeni değerlerini sınırla (twips); geçersiz / eksik olanlar A4 dikey / 2,5 cm'ye döner
+function normPage(p) {
+  const o = { ...PAGE_A4 };
+  if (p && typeof p === 'object') {
+    const n = (v, lo, hi) => { v = Math.round(Number(v)); return Number.isFinite(v) && v >= lo && v <= hi ? v : null; };
+    o.w = n(p.w, 2000, 60000) || o.w;
+    o.h = n(p.h, 2000, 60000) || o.h;
+    ['mt', 'mr', 'mb', 'ml'].forEach((k) => { const v = n(p[k], 0, 20000); if (v != null) o[k] = v; });
+  }
+  if (o.ml + o.mr > o.w - 567) { o.ml = PAGE_A4.ml; o.mr = PAGE_A4.mr; }
+  if (o.mt + o.mb > o.h - 567) { o.mt = PAGE_A4.mt; o.mb = PAGE_A4.mb; }
+  return o;
+}
+const pageContentPx = (pg = state.page) => Math.max(48, (pg.w - pg.ml - pg.mr) / 15);
+
+// rels: { images: { rId: dataURL }, links: { rId: url }, parts: { rId: { kind, xml } } } (readWord'den)
+// Döndürür: { html, page, header, footer, notes }  (header / footer: HTML ya da null; notes: okunamayan özellikler)
+function docxToHtml(xml, numXml, rels) {
+  rels = rels || {};
+  const relImages = rels.images || {}, relLinks = rels.links || {}, relParts = rels.parts || {};
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (doc.querySelector('parsererror')) throw new Error('XML ayrıştırılamadı');
   const body = doc.getElementsByTagNameNS(W_NS, 'body')[0];
   if (!body) throw new Error('w:body yok');
   const numMap = parseNumbering(numXml);
 
-  function runStyle(rPr) {
+  // Belgenin SON bölümü (gövdenin doğrudan çocuğu olan w:sectPr): sayfa boyutu, kenar boşlukları, üstbilgi / altbilgi bağlantıları
+  const sect = wChildren(body, 'sectPr').pop() || null;
+  let page = null;
+  if (sect) {
+    const sz = wChild(sect, 'pgSz'), mar = wChild(sect, 'pgMar');
+    const raw = {};
+    if (sz) {
+      let w = Number(wAttr(sz, 'w')), h = Number(wAttr(sz, 'h'));
+      if (w > 0 && h > 0) { if (wAttr(sz, 'orient') === 'landscape' && w < h) [w, h] = [h, w]; raw.w = w; raw.h = h; }
+    }
+    if (mar) {
+      raw.mt = Math.max(0, Number(wAttr(mar, 'top')));
+      raw.mr = Math.max(0, Number(wAttr(mar, 'right') ?? wAttr(mar, 'end')));
+      raw.mb = Math.max(0, Number(wAttr(mar, 'bottom')));
+      raw.ml = Math.max(0, Number(wAttr(mar, 'left') ?? wAttr(mar, 'start')));
+    }
+    if (sz || mar) page = normPage(raw);
+  }
+  const contentW = pageContentPx(page || PAGE_A4);
+  const notes = [];
+  const refPart = (tag) => {
+    if (!sect) return null;
+    const refs = wChildren(sect, tag);
+    const pick = (type) => refs.find((x) => (wAttr(x, 'type') || 'default') === type);
+    const part = (x) => (x ? relParts[x.getAttributeNS(R_NS, 'id')] : null);
+    const hasText = (pt) => !!pt && /<w:t[ >]|fldChar|fldSimple/.test(pt.xml);
+    if (pick('first') && wChild(sect, 'titlePg') && hasText(part(pick('first')))) notes.push(tag === 'headerReference' ? 'ilk sayfa üstbilgisi okunmadı' : 'ilk sayfa altbilgisi okunmadı');
+    if (pick('even') && hasText(part(pick('even')))) notes.push(tag === 'headerReference' ? 'çift sayfa üstbilgisi okunmadı' : 'çift sayfa altbilgisi okunmadı');
+    return part(pick('default'));
+  };
+
+  function runStyle(rPr, inLink) {
     if (!rPr) return { css: [], tags: [] };
     const css = [], tags = [];
     if (wOn(wChild(rPr, 'b'))) tags.push('b');
     if (wOn(wChild(rPr, 'i'))) tags.push('i');
     const u = wChild(rPr, 'u');
-    if (u && (wVal(u) || 'single') !== 'none') tags.push('u');
+    if (u && (wVal(u) || 'single') !== 'none' && !inLink) tags.push('u'); // köprü zaten altı çizili görünür
+    const va = wVal(wChild(rPr, 'vertAlign'));
+    if (va === 'superscript') tags.push('sup'); else if (va === 'subscript') tags.push('sub');
     if (wOn(wChild(rPr, 'strike')) || wOn(wChild(rPr, 'dstrike'))) tags.push('s');
     const color = wVal(wChild(rPr, 'color'));
-    if (color && color !== 'auto') css.push(`color:${toHex(color) || '#' + color}`);
+    if (color && color !== 'auto' && !(inLink && color.toUpperCase() === '0563C1')) css.push(`color:${toHex(color) || '#' + color}`);
     const sz = wVal(wChild(rPr, 'sz'));
     if (sz && Number(sz) / 2 !== DEFAULT_SIZE) css.push(`font-size:${Number(sz) / 2}pt`);
     const fonts = wChild(rPr, 'rFonts');
@@ -632,30 +836,108 @@ function docxToHtml(xml, numXml) {
     return { css, tags };
   }
 
-  function runsHtml(container) {
+  function imgHtml(src, wPx, hPx) {
+    if (!src || !IMG_SRC_RE.test(src)) return '';
+    let st = '';
+    if (wPx > 0 && hPx > 0) {
+      const k = Math.min(1, contentW / wPx);
+      st = ` style="width:${Math.round(wPx * k)}px;height:${Math.round(hPx * k)}px"`;
+    }
+    return `<img src="${src}"${st}>`;
+  }
+
+  // w:drawing (inline ve anchor): a:blip r:embed + wp:extent (EMU; 9525 EMU = 1 px)
+  function drawingHtml(dr) {
+    const blip = dr.getElementsByTagNameNS(A_NS, 'blip')[0];
+    if (!blip) return '';
+    const id = blip.getAttributeNS(R_NS, 'embed');
+    const ext = dr.getElementsByTagNameNS(WP_NS, 'extent')[0];
+    const w = ext ? Number(ext.getAttribute('cx')) / 9525 : 0, h = ext ? Number(ext.getAttribute('cy')) / 9525 : 0;
+    return imgHtml(relImages[id], w, h);
+  }
+
+  // Eski VML resim: w:pict / v:imagedata r:id, boyut v:shape style="width:..pt;height:..pt"
+  function pictHtml(pict) {
+    const im = [...pict.getElementsByTagName('*')].find((e) => e.localName === 'imagedata');
+    if (!im) return '';
+    const id = im.getAttributeNS(R_NS, 'id');
+    let w = 0, h = 0;
+    const shape = im.parentElement;
+    const st = (shape && shape.getAttribute('style')) || '';
+    const mw = st.match(/(?:^|;)\s*width:\s*([\d.]+)pt/i), mh = st.match(/(?:^|;)\s*height:\s*([\d.]+)pt/i);
+    if (mw && mh) { w = parseFloat(mw[1]) * 4 / 3; h = parseFloat(mh[1]) * 4 / 3; }
+    return imgHtml(relImages[id], w, h);
+  }
+
+  const fieldKind = (instr) => {
+    const t = String(instr || '').trim().split(/\s+/)[0].toUpperCase();
+    return t === 'PAGE' ? 'page' : t === 'NUMPAGES' ? 'pages' : null;
+  };
+  const chipHtml = (kind, rPr) => {
+    const { css, tags } = runStyle(rPr, false);
+    let inner = `<span class="fld" data-fld="${kind}" contenteditable="false">1</span>`;
+    tags.forEach((t) => { inner = `<${t}>${inner}</${t}>`; });
+    return css.length ? `<span style="${css.join(';')}">${inner}</span>` : inner;
+  };
+
+  function runsHtml(container, inLink) {
     let html = '';
+    let fld = null; // karmaşık alan: { instr, kind, done, phase }
     [...container.children].forEach((ch) => {
       const n = ch.localName;
       if (n === 'r') {
-        const { css, tags } = runStyle(wChild(ch, 'rPr'));
-        let inner = '';
+        const fc = wChild(ch, 'fldChar');
+        if (fc) {
+          const t = wAttr(fc, 'fldCharType');
+          if (t === 'begin') fld = { instr: '', kind: null, done: false, phase: 'instr' };
+          else if (t === 'separate' && fld) { fld.phase = 'result'; fld.kind = fieldKind(fld.instr); if (fld.kind) { html += chipHtml(fld.kind, wChild(ch, 'rPr')); fld.done = true; } }
+          else if (t === 'end' && fld) { if (!fld.done) { const k = fieldKind(fld.instr); if (k) html += chipHtml(k, wChild(ch, 'rPr')); } fld = null; }
+          return;
+        }
+        if (fld) {
+          if (fld.phase === 'instr') { const it = wChild(ch, 'instrText'); if (it) fld.instr += it.textContent; return; }
+          if (fld.kind) return; // bilinen alanın eski sonuç metni çip ile değişir
+        }
+        const { css, tags } = runStyle(wChild(ch, 'rPr'), inLink);
+        const wrap = (inner) => {
+          if (!inner) return '';
+          tags.forEach((t) => { inner = `<${t}>${inner}</${t}>`; });
+          if (css.length) inner = `<span style="${css.join(';')}">${inner}</span>`;
+          return inner;
+        };
+        let cur = '';
         [...ch.children].forEach((k) => {
-          if (k.localName === 't') inner += escapeHtml(k.textContent);
-          else if (k.localName === 'br') inner += '<br>';
-          else if (k.localName === 'tab') inner += '&emsp;';
-          else if (k.localName === 'sym') inner += '';
+          const kn = k.localName;
+          if (kn === 't') cur += escapeHtml(k.textContent);
+          else if (kn === 'br') {
+            if (wAttr(k, 'type') === 'page') { html += wrap(cur) + PB_MARK; cur = ''; } else cur += '<br>';
+          }
+          else if (kn === 'tab') cur += '&emsp;';
+          else if (kn === 'drawing') cur += drawingHtml(k);
+          else if (kn === 'pict') cur += pictHtml(k);
+          else if (kn === 'AlternateContent') {
+            const choice = [...k.children].find((x) => x.localName === 'Choice');
+            const dr = choice && [...choice.children].find((x) => x.localName === 'drawing');
+            if (dr) cur += drawingHtml(dr);
+          }
         });
-        if (!inner) return;
-        tags.forEach((t) => { inner = `<${t}>${inner}</${t}>`; });
-        if (css.length) inner = `<span style="${css.join(';')}">${inner}</span>`;
-        html += inner;
-      } else if (n === 'hyperlink' || n === 'ins' || n === 'smartTag' || n === 'sdt' || n === 'sdtContent' || n === 'fldSimple') {
-        html += runsHtml(n === 'sdt' ? (wChild(ch, 'sdtContent') || ch) : ch);
+        html += wrap(cur);
+      } else if (n === 'hyperlink') {
+        const id = ch.getAttributeNS(R_NS, 'id');
+        const url = id ? safeHref(relLinks[id]) : null; // w:anchor (iç bağlantı) => yalnızca metin
+        const inner = runsHtml(ch, true);
+        html += url && inner ? `<a href="${escapeHtml(url)}">${inner}</a>` : inner;
+      } else if (n === 'fldSimple') {
+        const k = fieldKind(wAttr(ch, 'instr'));
+        if (k) { const r0 = wChild(ch, 'r'); html += chipHtml(k, r0 ? wChild(r0, 'rPr') : null); } else html += runsHtml(ch, inLink);
+      } else if (n === 'ins' || n === 'smartTag' || n === 'sdt' || n === 'sdtContent') {
+        html += runsHtml(n === 'sdt' ? (wChild(ch, 'sdtContent') || ch) : ch, inLink);
       }
     });
     return html;
   }
 
+  const tw = (v) => Math.round(Number(v) * 100) / 100; // sayıyı kısalt
   function paragraphInfo(p) {
     const pPr = wChild(p, 'pPr');
     const style = wVal(wChild(pPr, 'pStyle')) || '';
@@ -668,15 +950,60 @@ function docxToHtml(xml, numXml) {
     const numPr = wChild(pPr, 'numPr');
     const numId = numPr ? wVal(wChild(numPr, 'numId')) : null;
     const list = numId && numId !== '0' ? (numMap[numId] || 'number') : null;
-    return { heading, align, list };
+    // Yalnızca açıkça yazılmış aralık / girinti okunur (stillerden gelenler yok sayılır)
+    const css = [];
+    let lr = '';
+    const sp = wChild(pPr, 'spacing');
+    if (sp) {
+      const line = Number(wAttr(sp, 'line')), rule = wAttr(sp, 'lineRule') || 'auto';
+      if (line > 0) {
+        if (rule === 'auto') css.push(`line-height:${tw(line / 240)}`);
+        else { css.push(`line-height:${tw(line / 20)}pt`); lr = rule === 'exact' ? 'exact' : 'atLeast'; }
+      }
+      const before = wAttr(sp, 'before'), after = wAttr(sp, 'after');
+      if (before != null && before !== '' && Number(before) >= 0) css.push(`margin-top:${tw(Number(before) / 20)}pt`);
+      if (after != null && after !== '' && Number(after) >= 0) css.push(`margin-bottom:${tw(Number(after) / 20)}pt`);
+    }
+    const ind = wChild(pPr, 'ind');
+    if (ind) {
+      const left = Number(wAttr(ind, 'left') ?? wAttr(ind, 'start')) || 0;
+      const first = Number(wAttr(ind, 'firstLine')) || 0, hang = Number(wAttr(ind, 'hanging')) || 0;
+      if (list) { if (left - 720 > 0) css.push(`margin-left:${tw((left - 720) / 20)}pt`); }
+      else {
+        if (left > 0) css.push(`margin-left:${tw(left / 20)}pt`);
+        if (first > 0) css.push(`text-indent:${tw(first / 20)}pt`);
+        else if (hang > 0) css.push(`text-indent:-${tw(hang / 20)}pt`);
+      }
+    }
+    const pb = wOn(wChild(pPr, 'pageBreakBefore'));
+    const bdr = wChild(wChild(pPr, 'pBdr'), 'bottom');
+    const hr = !!bdr && !['none', 'nil'].includes((wVal(bdr) || '').toLowerCase());
+    return { heading, align, list, css, lr, pb, hr };
   }
 
+  function pAttrs(info) {
+    const css = [...info.css];
+    if (info.align) css.unshift(`text-align:${info.align}`);
+    return (css.length ? ` style="${css.join(';')}"` : '') + (info.lr ? ` data-lr="${info.lr}"` : '');
+  }
+
+  // Bir paragraf => bir ya da daha çok blok (sayfa sonu öncesi / sonrası / yatay çizgi)
   function paragraphHtml(p) {
-    const { heading, align } = paragraphInfo(p);
-    const inner = runsHtml(p) || '<br>';
-    const tag = heading ? `h${heading}` : 'p';
-    const st = align ? ` style="text-align:${align}"` : '';
-    return `<${tag}${st}>${inner}</${tag}>`;
+    const info = paragraphInfo(p);
+    const tag = info.heading ? `h${info.heading}` : 'p';
+    const wrap = (inner) => `<${tag}${pAttrs(info)}>${inner}</${tag}>`;
+    const pre = info.pb ? PGBRK_HTML : '';
+    const inner = runsHtml(p);
+    if (!inner.includes(PB_MARK)) {
+      if (!inner && info.hr) return pre + '<hr>';
+      return pre + wrap(inner || '<br>');
+    }
+    let html = pre;
+    inner.split(PB_MARK).forEach((seg, i) => {
+      if (i > 0) html += PGBRK_HTML;
+      if (seg) html += wrap(seg);
+    });
+    return html;
   }
 
   function tableHtml(tbl) {
@@ -687,21 +1014,55 @@ function docxToHtml(xml, numXml) {
       const first = [...borders.children].find((b) => wAttr(b, 'color') && wAttr(b, 'color') !== 'auto');
       if (first) border = toHex(wAttr(first, 'color')) || border;
     }
-    let html = `<table class="wtbl" data-border="${border}" style="border-collapse:collapse;width:100%">`;
-    let header = false;
-    wChildren(tbl, 'tr').forEach((tr, ri) => {
-      const trPr = wChild(tr, 'trPr');
-      if (ri === 0 && trPr && wChild(trPr, 'tblHeader')) header = true;
-      html += '<tr>';
-      wChildren(tr, 'tc').forEach((tc) => {
+    // Hücre ızgarası: gridSpan => colspan; vMerge restart / devam => rowspan
+    const trs = wChildren(tbl, 'tr');
+    const info = trs.map((tr) => {
+      let c = Number(wVal(wChild(wChild(tr, 'trPr'), 'gridBefore')) || 0) || 0;
+      return wChildren(tr, 'tc').map((tc) => {
         const tcPr = wChild(tc, 'tcPr');
-        const fill = wAttr(wChild(tcPr, 'shd'), 'fill');
-        const span = Number(wVal(wChild(tcPr, 'gridSpan')) || 1);
+        const cs = Math.max(1, Number(wVal(wChild(tcPr, 'gridSpan')) || 1) || 1);
+        const vmEl = wChild(tcPr, 'vMerge');
+        const vm = vmEl ? ((wVal(vmEl) || 'continue') === 'restart' ? 'restart' : 'continue') : null;
+        const o = { tc, tcPr, c, cs, vm, rs: 1, skip: false };
+        c += cs;
+        return o;
+      });
+    });
+    const colCount = Math.max(1, ...info.map((row) => row.reduce((m, o) => Math.max(m, o.c + o.cs), 0)));
+    info.forEach((row, r) => row.forEach((o) => {
+      if (o.vm !== 'restart') return;
+      for (let r2 = r + 1; r2 < info.length; r2++) {
+        const nx = info[r2].find((x) => x.c === o.c && x.vm === 'continue' && !x.skip);
+        if (!nx) break;
+        nx.skip = true; o.rs++;
+      }
+    }));
+    const gridCols = wChildren(wChild(tbl, 'tblGrid'), 'gridCol').map((g) => Number(wAttr(g, 'w')) || 0);
+    const hasGrid = gridCols.length === colCount && gridCols.every((w) => w > 0);
+    // Tablo genişliği: pct (yüzde) / dxa (twips) / otomatik (ızgara toplamı)
+    let width = '100%';
+    const tw0 = wChild(tblPr, 'tblW');
+    const tType = (wAttr(tw0, 'type') || '').toLowerCase(), tVal = String(wAttr(tw0, 'w') ?? '');
+    const sumPx = hasGrid ? gridCols.reduce((a, b) => a + b, 0) / 15 : 0;
+    if (tType === 'pct' && Number(parseFloat(tVal)) > 0) width = `${Math.min(100, tVal.endsWith('%') ? parseFloat(tVal) : parseFloat(tVal) / 50)}%`;
+    else if (tType === 'dxa' && Number(tVal) > 0) width = `${Math.round(Math.min(contentW, Number(tVal) / 15))}px`;
+    else if (sumPx > 0) width = `${Math.round(Math.min(contentW, sumPx))}px`;
+    let html = `<table class="wtbl" data-border="${border}" style="border-collapse:collapse;width:${width}${hasGrid ? ';table-layout:fixed' : ''}">`;
+    if (hasGrid) html += '<colgroup>' + gridCols.map((w) => `<col style="width:${Math.round((w / 15) * 100) / 100}px">`).join('') + '</colgroup>';
+    let header = false;
+    trs.forEach((tr, ri) => {
+      const trPr = wChild(tr, 'trPr');
+      if (ri === 0 && trPr && wChild(trPr, 'tblHeader') && wOn(wChild(trPr, 'tblHeader')) !== false) header = true;
+      html += '<tr>';
+      info[ri].forEach((o) => {
+        if (o.skip) return;
+        const fill = wAttr(wChild(o.tcPr, 'shd'), 'fill');
         const css = [`border:1px solid ${border}`, 'padding:4px 8px'];
         if (fill && fill !== 'auto') css.push(`background-color:${toHex(fill) || '#' + fill}`);
-        const paras = wChildren(tc, 'p').map((p) => runsHtml(p));
-        const inner = paras.join('<br>') || '<br>';
-        html += `<td${span > 1 ? ` colspan="${span}"` : ''} style="${css.join(';')}">${inner}</td>`;
+        const va = wVal(wChild(o.tcPr, 'vAlign'));
+        if (va === 'center') css.push('vertical-align:middle'); else if (va === 'bottom') css.push('vertical-align:bottom');
+        const inner = bodyHtml(o.tc, 'cell') || '<p><br></p>';
+        html += `<td${o.cs > 1 ? ` colspan="${o.cs}"` : ''}${o.rs > 1 ? ` rowspan="${o.rs}"` : ''} style="${css.join(';')}">${inner}</td>`;
       });
       html += '</tr>';
     });
@@ -711,6 +1072,7 @@ function docxToHtml(xml, numXml) {
 
   let out = '';
   let listOpen = null; // 'bullet' | 'number'
+  let mode = 'body';   // 'body' | 'cell' | 'hf' (hücre / üstbilgi: sayfa sonu ve iç içe tablo yok)
   const closeList = () => { if (listOpen) { out += listOpen === 'bullet' ? '</ul>' : '</ol>'; listOpen = null; } };
   function walkBody(container) {
     [...container.children].forEach((ch) => {
@@ -718,24 +1080,76 @@ function docxToHtml(xml, numXml) {
       if (n === 'p') {
         const info = paragraphInfo(ch);
         if (info.list) {
+          const inner = runsHtml(ch);
+          if (mode === 'body' && (info.pb || inner.includes(PB_MARK))) { closeList(); out += PGBRK_HTML; }
           if (listOpen !== info.list) { closeList(); listOpen = info.list; out += listOpen === 'bullet' ? '<ul>' : '<ol>'; }
-          const st = info.align ? ` style="text-align:${info.align}"` : '';
-          out += `<li${st}>${runsHtml(ch) || '<br>'}</li>`;
+          out += `<li${pAttrs(info)}>${inner.split(PB_MARK).join('') || '<br>'}</li>`;
         } else {
           closeList();
-          out += paragraphHtml(ch);
+          if (mode === 'body') out += paragraphHtml(ch);
+          else out += `<p${pAttrs(paragraphInfo(ch))}>${runsHtml(ch).split(PB_MARK).join('') || '<br>'}</p>`;
         }
       } else if (n === 'tbl') {
         closeList();
-        out += tableHtml(ch) + '<p><br></p>';
+        if (mode !== 'body') return; // iç içe tablo desteklenmiyor
+        // Tablodan sonra paragraf yoksa (ya da bir tablo daha geliyorsa) imleç için boş paragraf ekle;
+        // aksi halde her kaydet / aç turunda fazladan boş paragraf birikir
+        const nx = ch.nextElementSibling;
+        out += tableHtml(ch) + (nx && nx.localName === 'p' ? '' : '<p><br></p>');
       } else if (n === 'sdt') {
         walkBody(wChild(ch, 'sdtContent') || ch);
       }
     });
   }
-  walkBody(body);
-  closeList();
-  return out || '<p><br></p>';
+  // Bir kapsayıcıyı (gövde / hücre / üstbilgi) HTML'e çevirir; iç içe çağrılabilir
+  function bodyHtml(container, m) {
+    const saved = { out, listOpen, mode };
+    out = ''; listOpen = null; mode = m;
+    walkBody(container);
+    closeList();
+    const r = out;
+    ({ out, listOpen, mode } = saved);
+    return r;
+  }
+
+  const bodyOut = bodyHtml(body, 'body');
+  const hfHtml = (part) => {
+    if (!part) return null;
+    try {
+      const d = new DOMParser().parseFromString(part.xml, 'application/xml');
+      if (d.querySelector('parsererror')) return null;
+      const h = bodyHtml(d.documentElement, 'hf');
+      return h.includes('data-fld=') || h.replace(/<[^>]*>/g, '').replace(/&nbsp;|\s/g, '') ? h : null; // boş üstbilgi / altbilgi => yok
+    } catch (_) { return null; }
+  };
+  return {
+    html: bodyOut || '<p><br></p>',
+    page,
+    header: hfHtml(refPart('headerReference')),
+    footer: hfHtml(refPart('footerReference')),
+    notes,
+  };
+}
+
+// Dışarıdan gelen HTML'e (mammoth çıktısı gibi) karşı güvenlik süzgeci: betik öğeleri, olay öznitelikleri,
+// http/https/mailto dışındaki bağlantılar ve data:image dışındaki resim kaynakları kaldırılır.
+function sanitizeWordDom(root) {
+  root.querySelectorAll('script, iframe, object, embed, link, meta, style, form, input, button, svg, math, base').forEach((e) => e.remove());
+  root.querySelectorAll('*').forEach((el) => {
+    [...el.attributes].forEach((a) => {
+      const n = a.name.toLowerCase();
+      if (n.startsWith('on') || (n === 'style' && /url\s*\(|expression|javascript:/i.test(a.value))) el.removeAttribute(a.name);
+    });
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a') {
+      const h = safeHref(el.getAttribute('href'));
+      if (h) { el.setAttribute('href', h); el.removeAttribute('target'); }
+      else { el.replaceWith(...el.childNodes); }
+    } else if (tag === 'img') {
+      if (!IMG_SRC_RE.test(el.getAttribute('src') || '')) el.remove();
+      else { el.removeAttribute('srcset'); }
+    }
+  });
 }
 
 // mammoth gibi dış kaynaklardan gelen düz tablolara düzenlenebilir görünüm ver
@@ -750,8 +1164,20 @@ function decorateForeignTable(t) {
 
 // ===================== Word editörü: araç çubuğu =====================
 
+// Biçim komutları odaktaki alana (gövde / üstbilgi / altbilgi) uygulanır
+const wordEds = [editor, wHeader, wFooter];
+let curEd = editor;
+wordEds.forEach((el) => el.addEventListener('focusin', () => { curEd = el; }));
+function activeEd() {
+  const s = window.getSelection();
+  if (s.rangeCount && s.anchorNode) { const ed = wordEds.find((x) => x.contains(s.anchorNode)); if (ed) return ed; }
+  return curEd;
+}
+
 function exec(cmd) {
-  editor.focus();
+  if (cmd === 'undo') return doUndo();
+  if (cmd === 'redo') return doRedo();
+  activeEd().focus();
   document.execCommand('styleWithCSS', false, false);
   document.execCommand(cmd, false, null);
   setDirty(true);
@@ -764,7 +1190,7 @@ function selectionElement() {
   const n = s.anchorNode;
   if (!n) return null;
   const el = n.nodeType === Node.TEXT_NODE ? n.parentElement : n;
-  return el && editor.contains(el) ? el : null;
+  return el && wordEds.some((x) => x.contains(el)) ? el : null;
 }
 
 function refreshToolbar() {
@@ -795,7 +1221,7 @@ function refreshToolbar() {
     $('#wColor .bar').style.background = cs.color;
     // Arka plan: en yakın dolgulu ata
     let bg = null, p = el;
-    while (p && p !== editor) { bg = toHex(p.style.backgroundColor); if (bg) break; p = p.parentElement; }
+    while (p && !wordEds.includes(p)) { bg = toHex(p.style.backgroundColor); if (bg) break; p = p.parentElement; }
     $('#wFill .bar').style.background = bg || '#fff2cc';
   }
 }
@@ -803,11 +1229,12 @@ function refreshToolbar() {
 // Seçili metne satır içi stil uygula: aralıktaki her metin düğümünü stil verilen bir span ile sarar
 // (execCommand'ın aynı özellikteki önceki stilleri silmesi sorununu önler)
 function wordApplySpan(styles) {
-  editor.focus();
+  const ed = activeEd();
+  ed.focus();
   const s = window.getSelection();
   if (!s.rangeCount || s.isCollapsed) { showStatus('Önce metni seçin'); return; }
   const range = s.getRangeAt(0);
-  if (!editor.contains(range.commonAncestorContainer)) return;
+  if (!ed.contains(range.commonAncestorContainer)) return;
   // Sınırlardaki metin düğümlerini böl
   if (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset > 0 && range.startOffset < range.startContainer.length) {
     const after = range.startContainer.splitText(range.startOffset);
@@ -816,7 +1243,7 @@ function wordApplySpan(styles) {
   if (range.endContainer.nodeType === Node.TEXT_NODE && range.endOffset > 0 && range.endOffset < range.endContainer.length) {
     range.endContainer.splitText(range.endOffset);
   }
-  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) {
     const n = walker.currentNode;
@@ -829,7 +1256,7 @@ function wordApplySpan(styles) {
   if (!nodes.length) return;
   const wrapped = nodes.map((n) => {
     const parent = n.parentElement;
-    if (parent && parent.tagName === 'SPAN' && parent.childNodes.length === 1 && parent !== editor) {
+    if (parent && parent.tagName === 'SPAN' && parent.childNodes.length === 1 && !wordEds.includes(parent) && !parent.dataset.fld) {
       Object.assign(parent.style, styles);
       return parent;
     }
@@ -849,7 +1276,7 @@ function wordApplySpan(styles) {
 }
 
 function wordCss(cmd, value) {
-  editor.focus();
+  activeEd().focus();
   document.execCommand('styleWithCSS', false, true);
   document.execCommand(cmd, false, value);
   setDirty(true);
@@ -857,7 +1284,7 @@ function wordCss(cmd, value) {
 }
 
 $('#blockStyle').addEventListener('change', (e) => {
-  editor.focus();
+  activeEd().focus();
   document.execCommand('formatBlock', false, e.target.value);
   setDirty(true);
   refreshToolbar();
@@ -884,14 +1311,10 @@ $('#wFill').addEventListener('click', (e) => {
   showPalette(rc.left, rc.bottom + 2, (hex) => wordCss('hiliteColor', hex || 'transparent'), { owner: 'wFill', title: 'Vurgu rengi', noneLabel: 'Vurgu yok' });
 });
 
-editor.addEventListener('input', () => setDirty(true));
-editor.addEventListener('keyup', refreshToolbar);
-editor.addEventListener('mouseup', refreshToolbar);
-editor.addEventListener('paste', (e) => {
-  // Düz metin yapıştır (dış biçimlendirme karmaşasını engelle)
-  e.preventDefault();
-  const text = (e.clipboardData || window.clipboardData).getData('text/plain');
-  document.execCommand('insertText', false, text);
+wordEds.forEach((el) => {
+  el.addEventListener('input', () => setDirty(true));
+  el.addEventListener('keyup', refreshToolbar);
+  el.addEventListener('mouseup', refreshToolbar);
 });
 
 // ===================== Word editörü: tablolar =====================
@@ -943,7 +1366,7 @@ function buildTableHtml(rows, cols) {
   let html = '<table class="wtbl" id="__newtbl" style="border-collapse:collapse;width:100%">';
   for (let r = 0; r < rows; r++) {
     html += '<tr>';
-    for (let c = 0; c < cols; c++) html += '<td style="border:1px solid #999;padding:4px 8px"><br></td>';
+    for (let c = 0; c < cols; c++) html += '<td style="border:1px solid #999;padding:4px 8px"><p><br></p></td>';
     html += '</tr>';
   }
   return html + '</table><p><br></p>';
@@ -953,6 +1376,7 @@ const tableDlg = $('#tableDlg');
 fillSelect($('#tblStyle'), Object.keys(TABLE_STYLES), (o, k) => { o.textContent = TABLE_STYLES[k].name; });
 
 function insertWordTable() {
+  if (!needBody()) return;
   editor.focus();
   const s = window.getSelection();
   const saved = s.rangeCount ? s.getRangeAt(0).cloneRange() : null;
@@ -988,56 +1412,435 @@ function insertWordTable() {
   tableDlg.showModal();
 }
 
+// ---- Izgara yardımcıları (birleşik hücreler: colspan / rowspan) ----
+// Tablo => { grid[r][c] = td, cells: Map(td => {r, c, rs, cs}), rows, cols }
+function tableGrid(table) {
+  const grid = [], cells = new Map();
+  const nRows = table.rows.length;
+  [...table.rows].forEach((tr, r) => {
+    grid[r] = grid[r] || [];
+    let c = 0;
+    [...tr.cells].forEach((td) => {
+      while (grid[r][c]) c++;
+      const cs = Math.max(1, td.colSpan || 1), rs = Math.max(1, Math.min(td.rowSpan || 1, nRows - r));
+      cells.set(td, { r, c, rs, cs });
+      for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) { (grid[r + i] = grid[r + i] || [])[c + j] = td; }
+      c += cs;
+    });
+  });
+  return { grid, cells, rows: nRows, cols: Math.max(0, ...grid.map((g) => g.length)) };
+}
+
+// Dikdörtgeni, kısmen kesiştiği hücreleri kapsayana dek genişlet
+function expandRect(g, rc) {
+  let { r1, c1, r2, c2 } = rc, changed = true;
+  while (changed) {
+    changed = false;
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const td = g.grid[r] && g.grid[r][c];
+        const p = td && g.cells.get(td);
+        if (!p) continue;
+        if (p.r < r1) { r1 = p.r; changed = true; }
+        if (p.c < c1) { c1 = p.c; changed = true; }
+        if (p.r + p.rs - 1 > r2) { r2 = p.r + p.rs - 1; changed = true; }
+        if (p.c + p.cs - 1 > c2) { c2 = p.c + p.cs - 1; changed = true; }
+      }
+    }
+  }
+  return { r1, c1, r2, c2 };
+}
+function rectCells(g, rc) {
+  const set = new Set();
+  for (let r = rc.r1; r <= rc.r2; r++) for (let c = rc.c1; c <= rc.c2; c++) { const td = g.grid[r] && g.grid[r][c]; if (td) set.add(td); }
+  return [...set];
+}
+
+const EMPTY_CELL = '<p><br></p>';
+const cellHasContent = (td) => !!td.textContent.replace(/\u200b/g, '').trim() || !!td.querySelector('img, [data-fld]');
+
+function newCellLike(ref) {
+  const nc = document.createElement('td');
+  nc.setAttribute('style', (ref && ref.getAttribute('style')) || '');
+  nc.style.backgroundColor = ''; nc.style.color = ''; nc.style.fontWeight = '';
+  nc.innerHTML = EMPTY_CELL;
+  return nc;
+}
+
+// tr satırında (satır indeksi r) başlangıç sütunu >= c olan ilk hücre; yoksa null
+function firstOwnCellFrom(g, tr, r, c) {
+  return [...tr.cells].find((td) => { const p = g.cells.get(td); return p && p.r === r && p.c >= c; }) || null;
+}
+
+function colgroupOf(table) { return table.querySelector(':scope > colgroup'); }
+function syncTableWidth(table) {
+  const cg = colgroupOf(table);
+  if (!cg || !/px$/.test(table.style.width || '')) return;
+  const sum = [...cg.children].reduce((a, c) => a + (parseFloat(c.style.width) || 0), 0);
+  if (sum > 0) table.style.width = `${Math.round(Math.min(sum, pageContentPx()))}px`;
+}
+
+// Sütun genişlikleri (mantıksal px): her ızgara sütununu tek-sütunlu bir hücrenin ölçülen genişliğinden bul
+function measureCols(table) {
+  const g = tableGrid(table);
+  if (!g.cols) return null;
+  const z = state.zoom.word || 1;
+  const w = new Array(g.cols).fill(0);
+  const rect = (td) => td.getBoundingClientRect().width / z;
+  g.cells.forEach((p, td) => { if (p.cs === 1) w[p.c] = Math.max(w[p.c], rect(td)); });
+  for (let pass = 0; pass < 3; pass++) {
+    g.cells.forEach((p, td) => {
+      if (p.cs < 2) return;
+      const idx = [...Array(p.cs).keys()].map((i) => p.c + i);
+      const unknown = idx.filter((i) => !w[i]);
+      if (!unknown.length) return;
+      const known = idx.reduce((a, i) => a + w[i], 0);
+      const left = Math.max(10 * unknown.length, rect(td) - known);
+      if (unknown.length === 1 || pass === 2) unknown.forEach((i) => { w[i] = left / unknown.length; });
+    });
+  }
+  if (w.some((v) => !(v > 0))) return null; // gizli tablo ya da ölçülemedi
+  return w.map((v) => Math.round(v * 100) / 100);
+}
+
+// Tabloya <colgroup> + sabit yerleşim ver (sütun sürükleme ve sütun ekle / sil için)
+function ensureColgroup(table) {
+  const g = tableGrid(table);
+  let cg = colgroupOf(table);
+  if (cg && cg.children.length === g.cols) return;
+  const w = measureCols(table);
+  if (!w) return;
+  if (cg) cg.remove();
+  cg = document.createElement('colgroup');
+  w.forEach((v) => { const col = document.createElement('col'); col.style.width = `${v}px`; cg.appendChild(col); });
+  table.prepend(cg);
+  table.style.tableLayout = 'fixed';
+  table.style.width = `${Math.round(Math.min(w.reduce((a, b) => a + b, 0), pageContentPx()))}px`;
+}
+
+// Satır ekle: `split` indeksli satırdan ÖNCE; stil kopyası styleRow satırından
+function tblInsertRow(table, split, styleRow) {
+  const g = tableGrid(table);
+  const tr = document.createElement('tr');
+  const seen = new Set();
+  const crossing = (c) => { const cur = split < g.rows ? g.grid[split][c] : null; const p = cur && g.cells.get(cur); return p && p.r < split ? cur : null; };
+  for (let c = 0; c < g.cols; c++) {
+    const cross = crossing(c);
+    if (cross) { const p = g.cells.get(cross); if (!seen.has(cross)) { seen.add(cross); cross.rowSpan = p.rs + 1; } c = p.c + p.cs - 1; continue; }
+    const ref = (g.grid[styleRow] || [])[c] || (g.grid[styleRow] || []).find(Boolean);
+    const nc = newCellLike(ref);
+    const rp = ref && g.cells.get(ref);
+    if (rp && rp.c === c && rp.cs > 1 && rp.rs === 1) {
+      let ok = true;
+      for (let k = 1; k < rp.cs; k++) if (crossing(c + k)) ok = false;
+      if (ok) { nc.colSpan = rp.cs; c += rp.cs - 1; }
+    }
+    tr.appendChild(nc);
+  }
+  const before = table.rows[split];
+  if (before) before.before(tr); else (table.tBodies[0] || table).appendChild(tr);
+  return tr;
+}
+
+// Sütun ekle: `split` indeksli sütundan ÖNCE
+function tblInsertCol(table, split, styleCol) {
+  const g = tableGrid(table);
+  const seen = new Set();
+  for (let r = 0; r < g.rows; r++) {
+    const cur = split < g.cols ? g.grid[r][split] : null;
+    const p = cur && g.cells.get(cur);
+    if (p && p.c < split) { if (!seen.has(cur)) { seen.add(cur); cur.colSpan = p.cs + 1; } continue; }
+    const row = g.grid[r];
+    const ref = row[styleCol] || row.find(Boolean);
+    const nc = newCellLike(ref);
+    const tr = table.rows[r];
+    const before = firstOwnCellFrom(g, tr, r, split);
+    if (before) before.before(nc); else tr.appendChild(nc);
+  }
+  const cg = colgroupOf(table);
+  if (cg && cg.children.length === g.cols) {
+    const col = document.createElement('col');
+    const base = cg.children[Math.min(styleCol, g.cols - 1)];
+    col.style.width = `${parseFloat(base && base.style.width) || 96}px`;
+    const ref = cg.children[split];
+    if (ref) ref.before(col); else cg.appendChild(col);
+    syncTableWidth(table);
+  }
+}
+
+function tblDeleteRow(table, R) {
+  const g = tableGrid(table);
+  const done = new Set();
+  (g.grid[R] || []).forEach((td) => {
+    if (!td || done.has(td)) return;
+    done.add(td);
+    const p = g.cells.get(td);
+    if (p.r < R) { td.rowSpan = p.rs - 1; return; }
+    if (p.rs > 1 && table.rows[R + 1]) { // altındaki satıra taşı
+      const nr = table.rows[R + 1];
+      td.rowSpan = p.rs - 1;
+      const before = firstOwnCellFrom(g, nr, R + 1, p.c + 1);
+      if (before) before.before(td); else nr.appendChild(td);
+    }
+  });
+  table.rows[R].remove();
+}
+
+function tblDeleteCol(table, C) {
+  const g = tableGrid(table);
+  const done = new Set();
+  for (let r = 0; r < g.rows; r++) {
+    const td = g.grid[r][C];
+    if (!td || done.has(td)) continue;
+    done.add(td);
+    const p = g.cells.get(td);
+    if (p.cs > 1) td.colSpan = p.cs - 1; else td.remove();
+  }
+  const cg = colgroupOf(table);
+  if (cg && cg.children.length === g.cols) { cg.children[C].remove(); syncTableWidth(table); }
+}
+
+// rc (ızgara koordinatları) içindeki hücreleri tek hücrede birleştir; birleşik hücreyi döndürür
+function tblMerge(table, rc) {
+  const g = tableGrid(table);
+  const r = expandRect(g, rc);
+  const list = rectCells(g, r);
+  if (list.length < 2) return null;
+  const first = g.grid[r.r1][r.c1];
+  if (!cellHasContent(first)) first.innerHTML = '';
+  list.forEach((td) => {
+    if (td === first) return;
+    if (cellHasContent(td)) { while (td.firstChild) first.appendChild(td.firstChild); }
+    td.remove();
+  });
+  if (!first.firstChild) first.innerHTML = EMPTY_CELL;
+  const cs = r.c2 - r.c1 + 1, rs = r.r2 - r.r1 + 1;
+  if (cs > 1) first.colSpan = cs; else first.removeAttribute('colspan');
+  if (rs > 1) first.rowSpan = rs; else first.removeAttribute('rowspan');
+  return first;
+}
+
+// Birleşik hücreyi böl: kapladığı yuvalara boş hücreler ekler
+function tblSplit(table, td) {
+  const g = tableGrid(table);
+  const p = g.cells.get(td);
+  if (!p || (p.cs < 2 && p.rs < 2)) return;
+  td.removeAttribute('colspan'); td.removeAttribute('rowspan');
+  for (let r = p.r; r < p.r + p.rs; r++) {
+    for (let c = p.c; c < p.c + p.cs; c++) {
+      if (r === p.r && c === p.c) continue;
+      const nc = newCellLike(td);
+      nc.style.verticalAlign = td.style.verticalAlign;
+      const tr = table.rows[r];
+      const before = firstOwnCellFrom(g, tr, r, c + 1);
+      if (before) before.before(nc); else tr.appendChild(nc);
+    }
+  }
+}
+
+// ---- Geri alma: tablo anlık görüntüsü ----
+function swapTable(holder, snap) {
+  const n = snap.cloneNode(true);
+  holder.node.replaceWith(n);
+  holder.node = n;
+  clearCellSel();
+  const c = n.querySelector('td, th');
+  if (c) placeCaret(c);
+}
+function pushTableHist(holder, before, after) {
+  wordHistPush({ undoFn: () => swapTable(holder, before), redoFn: () => swapTable(holder, after) });
+}
+// fn() tabloyu yerinde değiştirir; işlem geri alınabilir
+function tableEdit(table, fn) {
+  clearCellSel();
+  const holder = { node: table };
+  const before = table.cloneNode(true);
+  fn();
+  pushTableHist(holder, before, holder.node.cloneNode(true));
+}
+
+// ---- Fareyle çoklu hücre seçimi ----
+let cellSel = null;   // { table, cells: [td], rect }
+let cellDrag = null;  // sürükleme durumu
+function clearCellSel() {
+  if (!cellSel) return;
+  cellSel.cells.forEach((td) => td.classList.remove('csel'));
+  cellSel = null;
+}
+function setCellSel(table, a, b) {
+  const g = tableGrid(table);
+  const pa = g.cells.get(a), pb = g.cells.get(b);
+  if (!pa || !pb) return;
+  const rc = expandRect(g, { r1: Math.min(pa.r, pb.r), c1: Math.min(pa.c, pb.c), r2: Math.max(pa.r + pa.rs - 1, pb.r + pb.rs - 1), c2: Math.max(pa.c + pa.cs - 1, pb.c + pb.cs - 1) });
+  const cells = rectCells(g, rc);
+  if (cellSel) cellSel.cells.forEach((td) => td.classList.remove('csel'));
+  cells.forEach((td) => td.classList.add('csel'));
+  cellSel = { table, cells, rect: rc };
+}
+
+function colEdgeAt(e) {
+  const td = e.target.closest && e.target.closest('td, th');
+  if (!td || !editor.contains(td)) return null;
+  const rc = td.getBoundingClientRect();
+  const near = 4;
+  const table = td.closest('table');
+  const g = tableGrid(table), p = g.cells.get(td);
+  if (!p) return null;
+  if (rc.right - e.clientX <= near && rc.right - e.clientX >= -near) return { table, boundary: p.c + p.cs - 1 };
+  if (e.clientX - rc.left <= near && p.c > 0) return { table, boundary: p.c - 1 };
+  return null;
+}
+
+function startColDrag(e, edge) {
+  e.preventDefault();
+  const table = edge.table;
+  const holder = { node: table };
+  const before = table.cloneNode(true);
+  ensureColgroup(table);
+  const cg = colgroupOf(table);
+  if (!cg) return;
+  const cols = [...cg.children];
+  const w0 = cols.map((c) => parseFloat(c.style.width) || 0);
+  const tw0 = w0.reduce((a, b) => a + b, 0);
+  const z = state.zoom.word || 1, x0 = e.clientX, b = edge.boundary, MIN = 24;
+  const last = b >= cols.length - 1;
+  const maxTotal = pageContentPx();
+  editor.classList.add('colresizing');
+  const move = (ev) => {
+    const dx = (ev.clientX - x0) / z;
+    if (!last) {
+      const d = Math.max(MIN - w0[b], Math.min(dx, w0[b + 1] - MIN));
+      cols[b].style.width = `${Math.round((w0[b] + d) * 100) / 100}px`;
+      cols[b + 1].style.width = `${Math.round((w0[b + 1] - d) * 100) / 100}px`;
+    } else {
+      const room = Math.max(0, maxTotal - tw0);
+      cols[b].style.width = `${Math.round(Math.max(MIN, Math.min(w0[b] + dx, w0[b] + room)) * 100) / 100}px`;
+    }
+    table.style.width = `${Math.round([...cg.children].reduce((a, c) => a + (parseFloat(c.style.width) || 0), 0))}px`;
+    updateImgBox();
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    editor.classList.remove('colresizing');
+    if (table.outerHTML !== before.outerHTML) { pushTableHist(holder, before, table.cloneNode(true)); }
+    scheduleGuides();
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+}
+
+editor.addEventListener('mousemove', (e) => {
+  if (cellDrag || e.buttons) return;
+  editor.classList.toggle('colresize', !!colEdgeAt(e));
+});
+editor.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return; // sağ tık: hücre seçimi korunur (bağlam menüsü kullanır)
+  clearCellSel();
+  const edge = colEdgeAt(e);
+  if (edge) { startColDrag(e, edge); return; }
+  const td = e.target.closest && e.target.closest('td, th');
+  if (!td || !editor.contains(td)) return;
+  cellDrag = { table: td.closest('table'), anchor: td, active: false };
+  const move = (ev) => {
+    if (!cellDrag) return;
+    const el = document.elementFromPoint(ev.clientX, ev.clientY);
+    const t2 = el && el.closest && el.closest('td, th');
+    if (!t2 || t2.closest('table') !== cellDrag.table) return;
+    if (!cellDrag.active && t2 === cellDrag.anchor) return;
+    if (!cellDrag.active) {
+      cellDrag.active = true;
+      editor.classList.add('cselecting');
+      const s = window.getSelection();
+      s.removeAllRanges();
+      const r = document.createRange(); r.selectNodeContents(cellDrag.anchor); r.collapse(true); s.addRange(r);
+    }
+    setCellSel(cellDrag.table, cellDrag.anchor, t2);
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    editor.classList.remove('cselecting');
+    if (cellDrag && cellDrag.active) {
+      const s = window.getSelection();
+      const r = document.createRange(); r.selectNodeContents(cellDrag.anchor); r.collapse(true); s.removeAllRanges(); s.addRange(r);
+      if (cellSel && cellSel.cells.length < 2) clearCellSel();
+    }
+    cellDrag = null;
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+});
+editor.addEventListener('input', clearCellSel);
+
+// Seçili hücreler varken Delete / Backspace içeriklerini temizler
+editor.addEventListener('keydown', (e) => {
+  if (!cellSel || (e.key !== 'Delete' && e.key !== 'Backspace') || e.ctrlKey || e.altKey) return;
+  e.preventDefault();
+  const sel = cellSel;
+  tableEdit(sel.table, () => { sel.cells.forEach((td) => { td.innerHTML = EMPTY_CELL; }); });
+});
+
+// ---- Tablo menüsü ----
 function wordTableItems(td) {
   const table = td.closest('table');
-  const tr = td.parentElement;
-  const ri = tr.rowIndex, ci = td.cellIndex;
-  const restyle = () => { if (table.dataset.style) applyWordTableStyle(table, table.dataset.style); else decorateForeignTable(table); setDirty(true); };
-  const newRow = (ref) => {
-    const n = document.createElement('tr');
-    [...ref.cells].forEach((cell) => {
-      const nc = document.createElement('td');
-      nc.setAttribute('style', cell.getAttribute('style') || '');
-      nc.style.backgroundColor = ''; nc.style.color = ''; nc.style.fontWeight = '';
-      if (cell.colSpan > 1) nc.colSpan = cell.colSpan;
-      nc.innerHTML = '<br>';
-      n.appendChild(nc);
-    });
-    return n;
-  };
+  const g = tableGrid(table);
+  const p = g.cells.get(td) || { r: td.parentElement.rowIndex, c: td.cellIndex, rs: 1, cs: 1 };
+  const sel = cellSel && cellSel.table === table && cellSel.cells.length > 1 ? cellSel : null;
+  const targets = sel ? sel.cells.slice() : [td];
+  const restyle = () => { if (table.dataset.style) applyWordTableStyle(table, table.dataset.style); else decorateForeignTable(table); };
+  const E = (fn) => tableEdit(table, fn);
+  const cellAt = (r, c) => { const t = table.rows[r] && tableGrid(table).grid[r][c]; return t || null; };
   const items = [
-    { label: 'Üste satır ekle', action: () => { const n = newRow(tr); tr.before(n); restyle(); placeCaret(n.cells[Math.min(ci, n.cells.length - 1)]); } },
-    { label: 'Alta satır ekle', action: () => { const n = newRow(tr); tr.after(n); restyle(); placeCaret(n.cells[Math.min(ci, n.cells.length - 1)]); } },
-    { label: 'Sola sütun ekle', action: () => { [...table.rows].forEach((row) => { const ref = row.cells[Math.min(ci, row.cells.length - 1)]; const nc = ref.cloneNode(false); nc.innerHTML = '<br>'; ref.before(nc); }); restyle(); placeCaret(tr.cells[ci]); } },
-    { label: 'Sağa sütun ekle', action: () => { [...table.rows].forEach((row) => { const ref = row.cells[Math.min(ci, row.cells.length - 1)]; const nc = ref.cloneNode(false); nc.innerHTML = '<br>'; ref.after(nc); }); restyle(); placeCaret(tr.cells[ci + 1]); } },
+    { label: 'Üste satır ekle', action: () => { E(() => { tblInsertRow(table, p.r, p.r); restyle(); }); const n = cellAt(p.r, p.c); if (n) placeCaret(n); } },
+    { label: 'Alta satır ekle', action: () => { E(() => { tblInsertRow(table, p.r + p.rs, p.r + p.rs - 1); restyle(); }); const n = cellAt(p.r + p.rs, p.c); if (n) placeCaret(n); } },
+    { label: 'Sola sütun ekle', action: () => { E(() => { tblInsertCol(table, p.c, p.c); restyle(); }); const n = cellAt(p.r, p.c); if (n) placeCaret(n); } },
+    { label: 'Sağa sütun ekle', action: () => { E(() => { tblInsertCol(table, p.c + p.cs, p.c + p.cs - 1); restyle(); }); const n = cellAt(p.r, p.c + p.cs); if (n) placeCaret(n); } },
     { sep: true },
-    { label: 'Satırı sil', disabled: table.rows.length <= 1, action: () => { const next = tr.nextElementSibling || tr.previousElementSibling; tr.remove(); restyle(); if (next) placeCaret(next.cells[Math.min(ci, next.cells.length - 1)]); } },
-    { label: 'Sütunu sil', disabled: tr.cells.length <= 1, action: () => { [...table.rows].forEach((row) => { if (row.cells[ci]) row.cells[ci].remove(); }); restyle(); const cell = tr.cells[Math.min(ci, tr.cells.length - 1)]; if (cell) placeCaret(cell); } },
+    { label: 'Satırı sil', disabled: g.rows <= 1, action: () => { E(() => { tblDeleteRow(table, p.r); restyle(); }); const n = cellAt(Math.min(p.r, table.rows.length - 1), p.c) || table.querySelector('td, th'); if (n) placeCaret(n); } },
+    { label: 'Sütunu sil', disabled: g.cols <= 1, action: () => { E(() => { tblDeleteCol(table, p.c); restyle(); }); const n = cellAt(p.r, Math.min(p.c, Math.max(0, tableGrid(table).cols - 1))) || table.querySelector('td, th'); if (n) placeCaret(n); } },
+    { sep: true },
+    { label: 'Hücreleri birleştir', hint: sel ? `${sel.cells.length} hücre` : 'önce fareyle hücreleri seçin', disabled: !sel, action: () => { let m = null; E(() => { m = tblMerge(table, sel.rect); restyle(); }); if (m) placeCaret(m); } },
+    { label: 'Hücreyi böl', disabled: !(p.cs > 1 || p.rs > 1), action: () => { E(() => { tblSplit(table, td); restyle(); }); placeCaret(td); } },
     { sep: true },
   ];
-  Object.entries(TABLE_STYLES).forEach(([k, st]) => {
-    items.push({ label: `Stil: ${st.name}`, hint: table.dataset.style === k ? '✓' : '', action: () => applyWordTableStyle(table, k) });
+  const va = td.style.verticalAlign;
+  [['Üste', ''], ['Ortaya', 'middle'], ['Alta', 'bottom']].forEach(([lbl, v]) => {
+    items.push({ label: `Dikey hizala: ${lbl}`, hint: (va || '') === v ? '✓' : '', action: () => E(() => { targets.forEach((c) => { c.style.verticalAlign = v; }); }) });
   });
-  items.push({ label: table.dataset.header === '0' ? 'Başlık satırını aç' : 'Başlık satırını kapat', action: () => applyWordTableStyle(table, table.dataset.style || 'plain', table.dataset.header === '0') });
+  items.push({ sep: true });
+  Object.entries(TABLE_STYLES).forEach(([k, st]) => {
+    items.push({ label: `Stil: ${st.name}`, hint: table.dataset.style === k ? '✓' : '', action: () => E(() => applyWordTableStyle(table, k)) });
+  });
+  items.push({ label: table.dataset.header === '0' ? 'Başlık satırını aç' : 'Başlık satırını kapat', action: () => E(() => applyWordTableStyle(table, table.dataset.style || 'plain', table.dataset.header === '0')) });
   items.push({ sep: true });
   items.push({ label: 'Hücre rengi…', action: () => {
     const rc = td.getBoundingClientRect();
-    showPalette(rc.left, rc.bottom, (hex) => { td.style.backgroundColor = hex || ''; setDirty(true); }, { title: 'Hücre dolgu rengi', current: toHex(td.style.backgroundColor) });
+    showPalette(rc.left, rc.bottom, (hex) => E(() => { targets.forEach((c) => { c.style.backgroundColor = hex || ''; }); }), { title: 'Hücre dolgu rengi', current: toHex(td.style.backgroundColor) });
   } });
   items.push({ label: 'Satır rengi…', action: () => {
     const rc = td.getBoundingClientRect();
-    showPalette(rc.left, rc.bottom, (hex) => { [...tr.cells].forEach((c) => { c.style.backgroundColor = hex || ''; }); setDirty(true); }, { title: 'Satır dolgu rengi' });
+    const tr = td.parentElement;
+    showPalette(rc.left, rc.bottom, (hex) => E(() => { [...tr.cells].forEach((c) => { c.style.backgroundColor = hex || ''; }); }), { title: 'Satır dolgu rengi' });
   } });
   items.push({ label: 'Hücre yazı rengi…', action: () => {
     const rc = td.getBoundingClientRect();
-    showPalette(rc.left, rc.bottom, (hex) => { td.style.color = hex || ''; setDirty(true); }, { title: 'Hücre yazı rengi', noneLabel: 'Varsayılan' });
+    showPalette(rc.left, rc.bottom, (hex) => E(() => { targets.forEach((c) => { c.style.color = hex || ''; }); }), { title: 'Hücre yazı rengi', noneLabel: 'Varsayılan' });
   } });
   items.push({ sep: true });
-  items.push({ label: 'Tabloyu sil', action: () => { const p = document.createElement('p'); p.innerHTML = '<br>'; table.replaceWith(p); placeCaret(p); setDirty(true); } });
+  items.push({ label: 'Tabloyu sil', action: () => {
+    clearCellSel();
+    const para = document.createElement('p'); para.innerHTML = '<br>';
+    table.replaceWith(para);
+    placeCaret(para);
+    const keep = table;
+    wordHistPush({ undoFn: () => { para.replaceWith(keep); }, redoFn: () => { keep.replaceWith(para); } });
+  } });
   return items;
 }
 
 function openWordTableMenu(btn) {
+  if (!needBody()) return;
   const rc = btn.getBoundingClientRect();
   const td = caretCell();
   const items = [{ label: 'Tablo ekle…', hint: 'satır × sütun, renkli stil', action: insertWordTable }];
@@ -1059,9 +1862,10 @@ function openWordTableMenu(btn) {
 editor.addEventListener('contextmenu', (e) => {
   const td = e.target.closest('td, th');
   if (!td) return;
-  e.preventDefault();
-  placeCaretAtPoint(e);
-  showMenu(wordTableItems(td), e.clientX, e.clientY);
+  // preventDefault edilmez: ana süreç yerel bağlam bilgisini (yanlış yazılmış kelime + öneriler) gönderir, menü o gelince açılır
+  if (!(cellSel && cellSel.cells.includes(td))) { clearCellSel(); placeCaretAtPoint(e); }
+  const x = e.clientX, y = e.clientY;
+  deferContextMenu((info) => ({ items: [...spellMenuItems(info), ...wordTableItems(td)], x, y }));
 });
 
 function placeCaretAtPoint(e) {
@@ -1080,30 +1884,1073 @@ function placeCaretAtPoint(e) {
   }
 }
 
-// Tabloda Tab ile hücreler arası geçiş, son hücrede yeni satır
+// Tabloda Tab ile hücreler arası geçiş (okuma sırası), son hücrede yeni satır
 editor.addEventListener('keydown', (e) => {
   if (e.key !== 'Tab') return;
   const td = caretCell();
   if (!td) return;
   e.preventDefault();
-  const tr = td.parentElement;
   const table = td.closest('table');
-  let next;
-  if (e.shiftKey) {
-    next = td.previousElementSibling || (tr.previousElementSibling && tr.previousElementSibling.cells[tr.previousElementSibling.cells.length - 1]);
-  } else {
-    next = td.nextElementSibling || (tr.nextElementSibling && tr.nextElementSibling.cells[0]);
-    if (!next) {
-      const n = document.createElement('tr');
-      [...tr.cells].forEach((cell) => { const nc = cell.cloneNode(false); nc.innerHTML = '<br>'; n.appendChild(nc); });
-      tr.after(n);
+  const all = [...table.rows].flatMap((tr) => [...tr.cells]);
+  const i = all.indexOf(td);
+  let next = all[i + (e.shiftKey ? -1 : 1)] || null;
+  if (!next && !e.shiftKey) {
+    tableEdit(table, () => {
+      const g = tableGrid(table);
+      tblInsertRow(table, g.rows, g.rows - 1);
       if (table.dataset.style) applyWordTableStyle(table, table.dataset.style);
-      next = n.cells[0];
-      setDirty(true);
-    }
+    });
+    next = table.rows[table.rows.length - 1].cells[0];
   }
   if (next) placeCaret(next, true);
 });
+
+// ===================== Word editörü: resim, bağlantı, sayfa sonu, aralık, biçim araçları =====================
+
+// ---- Özel geri alma ----
+// Tarayıcının yerel geri alma yığını yalnızca yazma / execCommand işlemlerini bilir. Öznitelik ve metin düğümü
+// değiştiren işlemler (hizalama, aralık, girinti, resim boyutu, harf dönüşümü) burada tutulur. Yerel bir düzenleme
+// (beforeinput) gelince bu yığın temizlenir; böylece sıralama her zaman tutarlı kalır.
+const wordHist = { undo: [], redo: [] };
+function wordHistClear() { wordHist.undo.length = 0; wordHist.redo.length = 0; }
+wordEds.forEach((el) => el.addEventListener('beforeinput', wordHistClear));
+
+function snapNodes(nodes) {
+  return nodes.map((n) => (n.nodeType === Node.TEXT_NODE
+    ? { n, t: n.data }
+    : { n, a: Object.fromEntries([...n.attributes].map((x) => [x.name, x.value])) }));
+}
+function restoreSnap(snap) {
+  snap.forEach((r) => {
+    if ('t' in r) { r.n.data = r.t; return; }
+    [...r.n.attributes].forEach((a) => { if (!(a.name in r.a)) r.n.removeAttribute(a.name); });
+    Object.entries(r.a).forEach(([k, v]) => r.n.setAttribute(k, v));
+  });
+}
+// nodes üzerinde fn() ile değişiklik yapar ve geri alınabilir olarak kaydeder
+function wordEdit(nodes, fn) {
+  const before = snapNodes(nodes);
+  fn();
+  wordHist.undo.push({ before, after: snapNodes(nodes) });
+  if (wordHist.undo.length > 100) wordHist.undo.shift();
+  wordHist.redo.length = 0;
+  setDirty(true);
+  updateImgBox();
+}
+// Özel işlem: { undoFn, redoFn } (tablo yapısı, sayfa düzeni, üstbilgi / altbilgi gibi öznitelikle anlatılamayan değişiklikler)
+function wordHistPush(entry) {
+  wordHist.undo.push(entry);
+  if (wordHist.undo.length > 100) wordHist.undo.shift();
+  wordHist.redo.length = 0;
+  setDirty(true);
+  updateImgBox();
+}
+function wordHistUndo() {
+  const e = wordHist.undo.pop();
+  if (!e) return false;
+  if (e.undoFn) e.undoFn(); else restoreSnap(e.before);
+  wordHist.redo.push(e);
+  setDirty(true); updateImgBox(); scheduleGuides();
+  return true;
+}
+function wordHistRedo() {
+  const e = wordHist.redo.pop();
+  if (!e) return false;
+  if (e.redoFn) e.redoFn(); else restoreSnap(e.after);
+  wordHist.undo.push(e);
+  setDirty(true); updateImgBox(); scheduleGuides();
+  return true;
+}
+
+function needWord() {
+  if (state.mode === 'word') return true;
+  showStatus('Bu komut için önce bir Word belgesi açın', 3000);
+  return false;
+}
+// Tablo, resim, bağlantı, sayfa sonu ve çizgi yalnızca gövdede (üstbilgi / altbilgide değil)
+function needBody() {
+  if (!needWord()) return false;
+  if (activeEd() !== editor) { showStatus('Bu komut üstbilgi / altbilgide kullanılamaz', 3000); return false; }
+  return true;
+}
+
+// ---- Seçim yardımcıları ----
+function saveWordRange() {
+  const s = window.getSelection();
+  return s.rangeCount && editor.contains(s.getRangeAt(0).commonAncestorContainer) ? s.getRangeAt(0).cloneRange() : null;
+}
+function restoreWordRange(r) {
+  editor.focus();
+  const s = window.getSelection();
+  if (r) { s.removeAllRanges(); s.addRange(r); return; }
+  if (!s.rangeCount || !editor.contains(s.anchorNode)) {
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    s.removeAllRanges(); s.addRange(range);
+  }
+}
+
+// En üst düzey (editörün doğrudan çocuğu) bloğu
+function topBlock(el) {
+  let n = el;
+  while (n && n.parentElement !== editor) n = n.parentElement;
+  return n;
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(fr.error);
+    fr.readAsDataURL(file);
+  });
+}
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error('Resim okunamadı'));
+    im.src = src;
+  });
+}
+
+// ---- Resim ----
+
+// İmlecin bulunduğu kapsayıcıda resmin sığacağı en büyük genişlik (px)
+function imageMaxWidth() {
+  const cell = caretCell();
+  if (cell) return Math.max(48, cell.clientWidth - 18);
+  return pageContentPx();
+}
+
+// dataURL'yi (gerekirse küçültüp / PNG'ye çevirip) imlecin olduğu yere ekler
+async function insertImageData(dataUrl) {
+  if (!IMG_SRC_RE.test(dataUrl)) { showStatus('Desteklenmeyen resim biçimi (png, jpg, gif, bmp, webp)', 4000); return false; }
+  let im;
+  try { im = await loadImage(dataUrl); } catch (_) { showStatus('Resim açılamadı', 3000); return false; }
+  let url = dataUrl;
+  const mime = (dataUrl.match(/^data:(image\/[a-z]+)/i) || [])[1].toLowerCase();
+  let w = im.naturalWidth, h = im.naturalHeight;
+  if (!w || !h) { showStatus('Resim açılamadı', 3000); return false; }
+  // Word webp'yi bilmez => PNG'ye çevir; çok büyük resimleri 1600 px genişliğe indir (IPC / dosya boyutu)
+  const big = w > 1600 && dataUrl.length > 1.5e6;
+  if (mime === 'image/webp' || big) {
+    const k0 = big ? 1600 / w : 1;
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * k0); c.height = Math.round(h * k0);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    url = c.toDataURL(mime === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.9);
+    w = c.width; h = c.height;
+  }
+  const k = Math.min(1, imageMaxWidth() / w);
+  const dw = Math.max(8, Math.round(w * k)), dh = Math.max(8, Math.round(h * k));
+  editor.focus();
+  document.execCommand('insertHTML', false, `<img data-new="1" src="${url}" style="width:${dw}px;height:${dh}px">`);
+  const img = editor.querySelector('img[data-new]');
+  if (img) {
+    img.removeAttribute('data-new');
+    selectNode(img);
+  }
+  setDirty(true);
+  return true;
+}
+
+function selectNode(node) {
+  const range = document.createRange();
+  range.selectNode(node);
+  const s = window.getSelection();
+  s.removeAllRanges(); s.addRange(range);
+  updateImgBox();
+}
+
+function pickImageWeb() {
+  return new Promise((resolve) => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/png,image/jpeg,image/gif,image/bmp,image/webp';
+    inp.onchange = async () => { const f = inp.files[0]; resolve(f ? { data: await readFileAsDataUrl(f) } : null); };
+    inp.addEventListener('cancel', () => resolve(null));
+    inp.click();
+  });
+}
+
+async function pickAndInsertImage() {
+  if (!needBody()) return;
+  const saved = saveWordRange();
+  const res = window.api ? await bridge.pickImage() : await pickImageWeb();
+  if (!res) { restoreWordRange(saved); return; }
+  if (res.error) { showStatus(res.error, 4000); restoreWordRange(saved); return; }
+  restoreWordRange(saved);
+  await insertImageData(res.data);
+}
+
+async function insertImageFiles(files) {
+  for (const f of files) {
+    if (!/^image\/(png|jpe?g|gif|bmp|webp)$/i.test(f.type)) { showStatus('Desteklenmeyen resim biçimi (png, jpg, gif, bmp, webp)', 4000); continue; }
+    if (f.size > 12 * 1024 * 1024) { showStatus('Resim çok büyük (en çok 12 MB)', 4000); continue; }
+    await insertImageData(await readFileAsDataUrl(f));
+  }
+}
+
+// Seçili resim: seçim tam olarak bir <img> düğümüyse
+function selectedImage() {
+  const s = window.getSelection();
+  if (!s.rangeCount) return null;
+  const r = s.getRangeAt(0);
+  if (r.startContainer !== r.endContainer || r.endOffset - r.startOffset !== 1) return null;
+  const n = r.startContainer.childNodes[r.startOffset];
+  return n && n.nodeName === 'IMG' && editor.contains(n) ? n : null;
+}
+
+const imgBox = document.createElement('div');
+imgBox.id = 'imgBox';
+imgBox.className = 'hidden';
+['nw', 'ne', 'sw', 'se'].forEach((h) => { const i = document.createElement('i'); i.dataset.h = h; imgBox.appendChild(i); });
+document.body.appendChild(imgBox);
+let selImg = null;
+
+function updateImgBox() {
+  selImg = state.mode === 'word' ? selectedImage() : null;
+  if (!selImg) { imgBox.classList.add('hidden'); return; }
+  const rc = selImg.getBoundingClientRect();
+  imgBox.style.left = `${rc.left}px`; imgBox.style.top = `${rc.top}px`;
+  imgBox.style.width = `${rc.width}px`; imgBox.style.height = `${rc.height}px`;
+  imgBox.classList.remove('hidden');
+}
+document.addEventListener('selectionchange', updateImgBox);
+window.addEventListener('resize', updateImgBox);
+document.querySelector('#word .page-wrap').addEventListener('scroll', updateImgBox);
+
+// Köşe tutamaçlarıyla en-boy oranı korunarak boyutlandırma
+imgBox.addEventListener('mousedown', (e) => {
+  const h = e.target.dataset && e.target.dataset.h;
+  if (!h || !selImg) return;
+  e.preventDefault();
+  const img = selImg;
+  const before = snapNodes([img]);
+  const w0 = px(img.style.width) || img.offsetWidth, h0 = px(img.style.height) || img.offsetHeight;
+  const ratio = w0 / h0;
+  const scale = img.getBoundingClientRect().width / w0 || 1; // görsel px / mantıksal px (yakınlaştırma)
+  const sign = h === 'ne' || h === 'se' ? 1 : -1;
+  const x0 = e.clientX;
+  const maxW = imageMaxWidth();
+  const move = (ev) => {
+    const w = Math.round(Math.max(16, Math.min(maxW, w0 + (sign * (ev.clientX - x0)) / scale)));
+    img.style.width = `${w}px`; img.style.height = `${Math.round(w / ratio)}px`;
+    updateImgBox();
+  };
+  const up = () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    const after = snapNodes([img]);
+    if (JSON.stringify(after[0].a) !== JSON.stringify(before[0].a)) {
+      wordHist.undo.push({ before, after });
+      wordHist.redo.length = 0;
+      setDirty(true);
+    }
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+});
+
+function imageBlock(img) {
+  let b = img.closest('p, h1, h2, h3, li, td, th');
+  if (!b || !editor.contains(b)) {
+    // kök düzeyde kalmış resim: paragrafa sar
+    b = document.createElement('p');
+    img.before(b); b.appendChild(img);
+    selectNode(img);
+  }
+  return b;
+}
+function imageAlign(img, align) {
+  const b = imageBlock(img);
+  wordEdit([b], () => { b.style.textAlign = align === 'left' ? '' : align; });
+}
+function imageOriginal(img) {
+  const k = Math.min(1, imageMaxWidth() / img.naturalWidth);
+  wordEdit([img], () => {
+    img.style.width = `${Math.round(img.naturalWidth * k)}px`;
+    img.style.height = `${Math.round(img.naturalHeight * k)}px`;
+  });
+  if (k < 1) showStatus('Resim sayfa genişliğine sığacak biçimde küçültüldü', 3000);
+}
+function imageMenuItems(img) {
+  return [
+    { label: 'Sola hizala', action: () => imageAlign(img, 'left') },
+    { label: 'Ortaya hizala', action: () => imageAlign(img, 'center') },
+    { label: 'Sağa hizala', action: () => imageAlign(img, 'right') },
+    { sep: true },
+    { label: 'Özgün boyut', hint: `${img.naturalWidth} × ${img.naturalHeight}`, action: () => imageOriginal(img) },
+    { sep: true },
+    { label: 'Resmi sil', action: () => { selectNode(img); editor.focus(); document.execCommand('delete'); setDirty(true); } },
+  ];
+}
+
+// ---- Bağlantı ----
+const linkDlg = $('#linkDlg');
+
+function normalizeUrl(raw) {
+  let u = String(raw || '').trim();
+  if (!u) return null;
+  if (/^[^\s@/:]+@[^\s@/:]+\.[^\s@/:]+$/.test(u)) u = 'mailto:' + u;
+  else if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u; // şemasız adres (www. dahil)
+  return safeHref(u);
+}
+
+function currentLink() {
+  const el = selectionElement();
+  return el ? el.closest('a') : null;
+}
+
+function openLinkDialog() {
+  if (!needBody()) return;
+  editor.focus();
+  const saved = saveWordRange();
+  if (!saved) { showStatus('Önce belgede bir yere tıklayın', 3000); return; }
+  const a = currentLink();
+  const selText = saved.collapsed ? '' : saved.toString();
+  const textIn = $('#linkText'), urlIn = $('#linkUrl');
+  textIn.value = a ? a.textContent : selText;
+  textIn.readOnly = !a && !!selText; // metin seçiliyken seçili metin bağlantı olur
+  urlIn.value = a ? a.getAttribute('href') || '' : '';
+  $('#linkRemove').classList.toggle('hidden', !a);
+  const onClose = () => {
+    linkDlg.removeEventListener('close', onClose);
+    const rv = linkDlg.returnValue;
+    restoreWordRange(saved);
+    if (rv === 'remove' && a) {
+      const r = document.createRange();
+      r.selectNodeContents(a);
+      const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      document.execCommand('unlink');
+      setDirty(true);
+      return;
+    }
+    if (rv !== 'ok') return;
+    const href = normalizeUrl(urlIn.value);
+    if (!href) { showStatus('Geçerli bir adres girin (http, https veya e-posta)', 4000); return; }
+    const text = textIn.value;
+    if (a) {
+      const kids = [...a.childNodes];
+      const single = kids.length === 1 && kids[0].nodeType === Node.TEXT_NODE;
+      const changedText = !!text && text !== a.textContent;
+      const nodes = [a];
+      if (changedText && single) nodes.push(kids[0]);
+      wordEdit(nodes, () => {
+        a.setAttribute('href', href);
+        if (changedText) { if (single) kids[0].data = text; else a.textContent = text; }
+      });
+    } else if (!saved.collapsed) {
+      document.execCommand('createLink', false, href);
+      setDirty(true);
+    } else {
+      document.execCommand('insertHTML', false, `<a data-new="1" href="${escapeHtml(href)}">${escapeHtml(text || urlIn.value.trim())}</a>`);
+      const na = editor.querySelector('a[data-new]');
+      if (na) {
+        na.removeAttribute('data-new');
+        const r = document.createRange();
+        r.setStartAfter(na); r.collapse(true);
+        const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+      }
+      setDirty(true);
+    }
+  };
+  linkDlg.addEventListener('close', onClose);
+  linkDlg.returnValue = '';
+  linkDlg.showModal();
+  (textIn.readOnly || textIn.value ? urlIn : textIn).focus();
+}
+
+// Ctrl + tık bağlantıyı varsayılan tarayıcıda açar; düz tık yalnızca imleci koyar
+editor.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('a');
+  if (a && editor.contains(a)) {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      const href = safeHref(a.getAttribute('href'));
+      if (href) bridge.openExternal(href);
+    } else showStatus('Bağlantıyı açmak için Ctrl+tıklayın', 1500);
+    return;
+  }
+  const rule = e.target.closest && e.target.closest('.pgbrk, hr');
+  if (rule && editor.contains(rule)) selectNode(rule);
+  else if (e.target.tagName === 'IMG') selectNode(e.target);
+});
+
+// ---- Sayfa sonu ve yatay çizgi ----
+function insertRule(html, what) {
+  if (!needBody()) return;
+  editor.focus();
+  if (!selectionElement()) restoreWordRange(null);
+  const cur = selectionElement();
+  const host = cur && (cur.closest('td, th') ? cur.closest('table') : cur.closest('li') ? cur.closest('ul, ol') : null);
+  if (host) {
+    // Tablo / liste içine bölünemez: kapsayıcının hemen ardına ekle
+    const p = document.createElement('p');
+    p.innerHTML = '<br>';
+    topBlock(host).after(p);
+    placeCaret(p);
+    showStatus(`${what} tablonun / listenin ardına eklendi`, 3000);
+  }
+  document.execCommand('insertHTML', false, html);
+  setDirty(true);
+}
+const insertPageBreak = () => insertRule(PGBRK_HTML + '<p><br></p>', 'Sayfa sonu');
+const insertHr = () => insertRule('<hr><p><br></p>', 'Yatay çizgi');
+
+const isRule = (el) => !!el && (el.tagName === 'HR' || el.classList.contains('pgbrk'));
+
+editor.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); insertPageBreak(); return; }
+  if ((e.key !== 'Backspace' && e.key !== 'Delete') || e.ctrlKey || e.altKey || e.metaKey) return;
+  const s = window.getSelection();
+  if (!s.rangeCount) return;
+  const r = s.getRangeAt(0);
+  // Seçili sayfa sonu / çizgi
+  if (!r.collapsed) {
+    const n = r.startContainer === r.endContainer && r.endOffset - r.startOffset === 1 ? r.startContainer.childNodes[r.startOffset] : null;
+    if (isRule(n)) { e.preventDefault(); document.execCommand('delete'); setDirty(true); }
+    return;
+  }
+  const blk = selectionElement() && selectionElement().closest('p, h1, h2, h3, li');
+  if (!blk) return;
+  const probe = document.createRange();
+  if (e.key === 'Backspace') {
+    const prev = blk.previousElementSibling;
+    if (!isRule(prev)) return;
+    probe.selectNodeContents(blk); probe.setEnd(r.startContainer, r.startOffset);
+    if (probe.toString() !== '' || probe.cloneContents().querySelector('img')) return;
+    e.preventDefault();
+    selectNode(prev);
+    document.execCommand('delete');
+  } else {
+    const next = blk.nextElementSibling;
+    if (!isRule(next)) return;
+    probe.selectNodeContents(blk); probe.setStart(r.endContainer, r.endOffset);
+    if (probe.toString() !== '' || probe.cloneContents().querySelector('img')) return;
+    e.preventDefault();
+    selectNode(next);
+    document.execCommand('delete');
+  }
+  setDirty(true);
+});
+
+// ---- Yapıştırma / bırakma ----
+// Pano resmi => resim; bağlantı ya da gömülü resim içeren HTML => süzülmüş biçimde; aksi halde düz metin.
+// Uzak (http) resimler gömülmez.
+function pasteHtmlToSafe(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  let remote = 0;
+  const BLOCK = /^(p|div|li|h[1-6]|tr|blockquote|pre|ul|ol|table|section|article|header|footer)$/;
+  function walk(node) {
+    let out = '';
+    node.childNodes.forEach((ch) => {
+      if (ch.nodeType === Node.TEXT_NODE) { out += escapeHtml(ch.textContent.replace(/\s+/g, ' ')); return; }
+      if (ch.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = ch.tagName.toLowerCase();
+      if (/^(script|style|head|title|meta|link|svg|iframe|object)$/.test(tag)) return;
+      if (tag === 'br') { out += '<br>'; return; }
+      if (tag === 'img') {
+        const src = ch.getAttribute('src') || '';
+        if (IMG_SRC_RE.test(src)) out += `<img src="${src}">`; else remote++;
+        return;
+      }
+      const inner = walk(ch);
+      if (tag === 'a') { const h = safeHref(ch.getAttribute('href')); out += h ? `<a href="${escapeHtml(h)}">${inner}</a>` : inner; }
+      else if (tag === 'b' || tag === 'strong') out += `<b>${inner}</b>`;
+      else if (tag === 'i' || tag === 'em') out += `<i>${inner}</i>`;
+      else if (tag === 'u') out += `<u>${inner}</u>`;
+      else if (tag === 's' || tag === 'strike' || tag === 'del') out += `<s>${inner}</s>`;
+      else if (tag === 'sup' || tag === 'sub') out += `<${tag}>${inner}</${tag}>`;
+      else if (tag === 'td' || tag === 'th') out += inner + ' ';
+      else if (BLOCK.test(tag)) out += inner.trim() ? `<p>${inner.trim()}</p>` : '';
+      else out += inner;
+    });
+    return out;
+  }
+  return { html: walk(doc.body), remote };
+}
+
+editor.addEventListener('paste', async (e) => {
+  e.preventDefault();
+  const cd = e.clipboardData || window.clipboardData;
+  const imgs = [...(cd.items || [])].filter((i) => i.kind === 'file' && /^image\//.test(i.type)).map((i) => i.getAsFile()).filter(Boolean);
+  if (imgs.length) { await insertImageFiles(imgs); return; }
+  const html = cd.getData('text/html');
+  if (html && /<a\b[^>]*\bhref|<img\b/i.test(html)) {
+    const { html: safe, remote } = pasteHtmlToSafe(html);
+    if (safe.replace(/<[^>]*>/g, '').trim() || /<img/.test(safe)) {
+      document.execCommand('insertHTML', false, safe);
+      if (remote) showStatus(`${remote} uzak resim yapıştırılmadı (yalnızca gömülü resimler alınır)`, 4000);
+      return;
+    }
+  }
+  document.execCommand('insertText', false, cd.getData('text/plain'));
+});
+
+editor.addEventListener('dragover', (e) => {
+  if ([...(e.dataTransfer.items || [])].some((i) => i.kind === 'file' && /^image\//.test(i.type))) e.preventDefault();
+});
+editor.addEventListener('drop', async (e) => {
+  const files = [...(e.dataTransfer.files || [])].filter((f) => /^image\//.test(f.type));
+  if (!files.length) return;
+  e.preventDefault();
+  const pos = document.caretPositionFromPoint ? document.caretPositionFromPoint(e.clientX, e.clientY) : null;
+  if (pos && editor.contains(pos.offsetNode)) {
+    const r = document.createRange();
+    r.setStart(pos.offsetNode, pos.offset); r.collapse(true);
+    const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+  await insertImageFiles(files);
+});
+
+editor.addEventListener('contextmenu', (e) => {
+  if (e.target.tagName !== 'IMG') return;
+  e.preventDefault();
+  selectNode(e.target);
+  showMenu(imageMenuItems(e.target), e.clientX, e.clientY);
+});
+
+// ---- Satır aralığı, paragraf boşluğu, girinti ----
+const BLOCK_SEL = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, div, td, th';
+
+// Seçimin (ya da imlecin) kapsadığı paragraflar (tablo hücrelerindeki <p> paragrafları dahil; çıplak hücre metni hariç)
+function selectedBlocks() {
+  const s = window.getSelection();
+  if (!s.rangeCount) return [];
+  const range = s.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return [];
+  const leaves = [...editor.querySelectorAll(BLOCK_SEL)].filter((el) => !el.classList.contains('pgbrk') && !el.matches('td, th') && !el.querySelector(BLOCK_SEL));
+  if (range.collapsed) {
+    const n = range.startContainer.nodeType === Node.TEXT_NODE ? range.startContainer.parentElement : range.startContainer;
+    const own = n && n.closest(BLOCK_SEL);
+    return own && leaves.includes(own) ? [own] : [];
+  }
+  return leaves.filter((el) => {
+    if (!range.intersectsNode(el)) return false;
+    const probe = document.createRange();
+    if (el.contains(range.endContainer)) { // seçim bu bloğun en başında bitiyorsa dışarıda say
+      probe.selectNodeContents(el); probe.setEnd(range.endContainer, range.endOffset);
+      if (probe.toString() === '' && !probe.cloneContents().querySelector('img')) return false;
+    }
+    if (el.contains(range.startContainer)) { // en sonunda başlıyorsa dışarıda say
+      probe.selectNodeContents(el); probe.setStart(range.startContainer, range.startOffset);
+      if (probe.toString() === '' && !probe.cloneContents().querySelector('img')) return false;
+    }
+    return true;
+  });
+}
+
+function applyPara(mut) {
+  const blks = selectedBlocks();
+  if (!blks.length) { showStatus('Önce bir paragrafa tıklayın (tablo hücrelerinde desteklenmez)', 3000); return; }
+  editor.focus();
+  wordEdit(blks, () => blks.forEach(mut));
+}
+
+const trNum = (v) => String(v).replace('.', ',');
+
+function openSpacingMenu(btn) {
+  const rc = btn.getBoundingClientRect();
+  const b = selectedBlocks()[0];
+  const st = b ? b.style : null;
+  const line = st && /^[\d.]+$/.test(st.lineHeight) ? parseFloat(st.lineHeight) : null;
+  const before = st ? ptOf(st.marginTop) : null, after = st ? ptOf(st.marginBottom) : null;
+  const first = st ? ptOf(st.textIndent) : null;
+  const items = [1, 1.15, 1.5, 2].map((v) => ({
+    label: `Satır aralığı: ${trNum(v === 1.15 ? '1.15' : v.toFixed(1))}`,
+    hint: line === v ? '✓' : '',
+    action: () => applyPara((el) => { el.style.lineHeight = String(v); delete el.dataset.lr; }),
+  }));
+  items.push({ sep: true });
+  items.push(before > 0
+    ? { label: 'Paragraftan önceki boşluğu kaldır', action: () => applyPara((el) => { el.style.marginTop = '0pt'; }) }
+    : { label: 'Paragraftan önce boşluk ekle (12 pt)', action: () => applyPara((el) => { el.style.marginTop = '12pt'; }) });
+  items.push(after > 0
+    ? { label: 'Paragraftan sonraki boşluğu kaldır', action: () => applyPara((el) => { el.style.marginBottom = '0pt'; }) }
+    : { label: 'Paragraftan sonra boşluk ekle (8 pt)', action: () => applyPara((el) => { el.style.marginBottom = '8pt'; }) });
+  items.push({ sep: true });
+  items.push(first > 0
+    ? { label: 'İlk satır girintisini kaldır', action: () => applyPara((el) => { el.style.textIndent = ''; }) }
+    : { label: 'İlk satır girintisi ekle (1,27 cm)', action: () => applyPara((el) => { el.style.textIndent = '36pt'; }) });
+  items.push({ sep: true });
+  items.push({ label: 'Aralık ve girintiyi varsayılana döndür', action: () => applyPara((el) => {
+    ['lineHeight', 'marginTop', 'marginBottom', 'marginLeft', 'textIndent'].forEach((k) => { el.style[k] = ''; });
+    delete el.dataset.lr;
+  }) });
+  showMenu(items, rc.left, rc.bottom + 2, 'spacing');
+}
+
+// Girinti: paragraf (liste maddesi dahil) sol girintisi 36 pt (1,27 cm) adımlarla
+function changeIndent(dir) {
+  applyPara((el) => {
+    const cur = ptOf(el.style.marginLeft) || 0;
+    const v = Math.max(0, Math.round((cur + dir * 36) * 10) / 10);
+    el.style.marginLeft = v ? `${v}pt` : '';
+  });
+}
+
+// ---- Büyük / küçük harf (tr-TR) ----
+const TR = 'tr-TR';
+const CASE_FNS = {
+  upper: (t) => t.toLocaleUpperCase(TR),
+  lower: (t) => t.toLocaleLowerCase(TR),
+  title: (t) => t.replace(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu, (w) => w.charAt(0).toLocaleUpperCase(TR) + w.slice(1).toLocaleLowerCase(TR)),
+  sentence: (t) => t.toLocaleLowerCase(TR).replace(/(^|[.!?…]\s+|\n)(\p{L})/gu, (_m, a, c) => a + c.toLocaleUpperCase(TR)),
+};
+
+function changeCase(kind) {
+  const s = window.getSelection();
+  if (!s.rangeCount || s.isCollapsed) { showStatus('Önce metni seçin'); return; }
+  const range = s.getRangeAt(0);
+  const ed = activeEd();
+  if (!ed.contains(range.commonAncestorContainer)) return;
+  const sc = range.startContainer, so = range.startOffset, ec = range.endContainer, eo = range.endOffset;
+  const segs = [];
+  const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    if (!range.intersectsNode(n) || (n.parentElement && n.parentElement.closest('[data-fld]'))) continue;
+    const from = n === sc ? so : 0, to = n === ec ? eo : n.length;
+    if (to > from) segs.push({ n, from, to });
+  }
+  if (!segs.length) return;
+  const f = CASE_FNS[kind];
+  const olds = segs.map((g) => g.n.data.slice(g.from, g.to));
+  const joined = olds.join('');
+  const whole = f(joined);
+  let news;
+  if (whole.length === joined.length) { let p = 0; news = olds.map((o) => { const x = whole.slice(p, p + o.length); p += o.length; return x; }); }
+  else news = olds.map(f);
+  ed.focus();
+  wordEdit(segs.map((g) => g.n), () => {
+    segs.forEach((g, i) => { g.n.data = g.n.data.slice(0, g.from) + news[i] + g.n.data.slice(g.to); });
+  });
+  const r = document.createRange();
+  r.setStart(sc, so); r.setEnd(ec, eo);
+  s.removeAllRanges(); s.addRange(r);
+}
+
+function openCaseMenu(btn) {
+  const rc = btn.getBoundingClientRect();
+  showMenu([
+    { label: 'BÜYÜK HARF', action: () => changeCase('upper') },
+    { label: 'küçük harf', action: () => changeCase('lower') },
+    { label: 'Her Sözcüğün Baş Harfi Büyük', action: () => changeCase('title') },
+    { label: 'Cümle düzeni (İlk harf büyük)', action: () => changeCase('sentence') },
+  ], rc.left, rc.bottom + 2, 'case');
+}
+
+// ---- Biçimi temizle / biçim boyacısı ----
+function clearFormat() {
+  const ed = activeEd();
+  ed.focus();
+  const s = window.getSelection();
+  if (!s.rangeCount || s.isCollapsed) { showStatus('Önce metni seçin'); return; }
+  document.execCommand('removeFormat');
+  // removeFormat satır içi span stillerini (yazı boyutu, ince, renk...) tam silmeyebilir: kalanları temizle
+  const range = s.getRangeAt(0);
+  ed.querySelectorAll('span[style]').forEach((sp) => {
+    if (!range.intersectsNode(sp)) return;
+    ['fontSize', 'fontWeight', 'fontFamily', 'color', 'backgroundColor', 'fontStyle', 'textDecoration', 'verticalAlign'].forEach((k) => { sp.style[k] = ''; });
+    if (!sp.getAttribute('style')) sp.removeAttribute('style');
+    if (!sp.attributes.length) sp.replaceWith(...sp.childNodes);
+  });
+  setDirty(true);
+  refreshToolbar();
+}
+
+const painter = { fmt: null };
+function captureFormat(el) {
+  const cs = getComputedStyle(el);
+  const inLink = !!el.closest('a');
+  let bg = null, p = el;
+  while (p && p !== editor) { bg = toHex(p.style.backgroundColor); if (bg) break; p = p.parentElement; }
+  return {
+    bold: Number(cs.fontWeight) >= 600,
+    light: Number(cs.fontWeight) <= 300,
+    italic: cs.fontStyle === 'italic',
+    underline: !!el.closest('u') || (!inLink && /underline/.test(cs.textDecorationLine)),
+    strike: !!el.closest('s, strike, del') || /line-through/.test(cs.textDecorationLine),
+    sup: !!el.closest('sup'), sub: !!el.closest('sub'),
+    font: firstFamily(cs.fontFamily),
+    size: Math.round(parseFloat(cs.fontSize) * 0.75),
+    color: inLink ? null : toHex(cs.color),
+    fill: bg,
+  };
+}
+function setPainterUi(on) {
+  document.querySelectorAll('[data-wact="painter"]').forEach((b) => b.classList.toggle('active', on));
+  editor.classList.toggle('painting', on);
+}
+function cancelPainter() { painter.fmt = null; setPainterUi(false); }
+function togglePainter() {
+  if (painter.fmt) { cancelPainter(); showStatus('Biçim boyacısı kapatıldı'); return; }
+  const el = selectionElement();
+  if (!el) { showStatus('Önce biçimi alınacak metne tıklayın'); return; }
+  painter.fmt = captureFormat(el);
+  setPainterUi(true);
+  showStatus('Biçim alındı: uygulanacak metni seçin (Esc: iptal)', 4000);
+}
+function applyPainter() {
+  const f = painter.fmt;
+  if (!f) return;
+  cancelPainter();
+  editor.focus();
+  document.execCommand('removeFormat');
+  document.execCommand('styleWithCSS', false, false);
+  const want = { bold: f.bold, italic: f.italic, underline: f.underline, strikeThrough: f.strike, superscript: f.sup, subscript: f.sub };
+  Object.entries(want).forEach(([cmd, on]) => { let cur = false; try { cur = document.queryCommandState(cmd); } catch (_) { /* yoksay */ } if (on !== cur) document.execCommand(cmd); });
+  document.execCommand('styleWithCSS', false, true);
+  if (f.font && f.font.toLowerCase() !== DEFAULT_FONT.toLowerCase()) document.execCommand('fontName', false, f.font);
+  if (f.color && f.color !== '#222222' && f.color !== '#000000') document.execCommand('foreColor', false, f.color);
+  if (f.fill) document.execCommand('hiliteColor', false, f.fill);
+  const span = {};
+  if (f.size && f.size !== DEFAULT_SIZE) span.fontSize = `${f.size}pt`;
+  if (f.light && !f.bold) span.fontWeight = '300';
+  if (Object.keys(span).length) wordApplySpan(span);
+  setDirty(true);
+  refreshToolbar();
+  showStatus('Biçim uygulandı');
+}
+editor.addEventListener('mouseup', () => {
+  if (!painter.fmt) return;
+  setTimeout(() => {
+    const s = window.getSelection();
+    if (s.rangeCount && !s.isCollapsed && editor.contains(s.anchorNode)) applyPainter();
+  }, 0);
+});
+
+// ===================== Word editörü: sayfa düzeni, üstbilgi / altbilgi =====================
+
+// Belgeyi (açma / yeni) editöre yükler: { html, page, header, footer }
+function loadWordDoc(d) {
+  wordHistClear();
+  clearCellSel();
+  cancelPainter();
+  state.page = normPage(d.page);
+  editor.innerHTML = d.html || '<p><br></p>';
+  sanitizeWordDom(editor);
+  editor.querySelectorAll('table').forEach((t) => { if (!t.classList.contains('wtbl')) decorateForeignTable(t); });
+  setHf(wHeader, d.header);
+  setHf(wFooter, d.footer);
+  curEd = editor;
+  wstat.dirty = true;
+}
+
+const PAPERS = { A3: [16838, 23811], A4: [11906, 16838], A5: [8392, 11906], Letter: [12240, 15840], Legal: [12240, 20160] };
+const MARGIN_PRESETS = [
+  { key: 'normal', name: 'Normal', hint: '2,5 cm', v: { mt: 1417, mr: 1417, mb: 1417, ml: 1417 } },
+  { key: 'dar', name: 'Dar', hint: '1,27 cm', v: { mt: 720, mr: 720, mb: 720, ml: 720 } },
+  { key: 'genis', name: 'Geniş', hint: 'üst/alt 2,54 · yan 5,08 cm', v: { mt: 1440, mr: 2880, mb: 1440, ml: 2880 } },
+];
+const twCm = (tw) => String(Math.round((tw * 2.54 / 1440) * 100) / 100).replace('.', ',');
+const cmTw = (cm) => Math.round((Number(String(cm).replace(',', '.')) * 1440) / 2.54);
+
+function paperName(pg) {
+  const a = Math.min(pg.w, pg.h), b = Math.max(pg.w, pg.h);
+  const hit = Object.entries(PAPERS).find(([, [pw, ph]]) => Math.abs(pw - a) <= 30 && Math.abs(ph - b) <= 30);
+  return hit ? hit[0] : `${twCm(a)}×${twCm(b)} cm`;
+}
+const marginsOf = (pg) => ({ mt: pg.mt, mr: pg.mr, mb: pg.mb, ml: pg.ml });
+function marginPresetOf(pg) {
+  const hit = MARGIN_PRESETS.find((m) => ['mt', 'mr', 'mb', 'ml'].every((k) => Math.abs(m.v[k] - pg[k]) <= 3));
+  return hit ? hit.key : 'ozel';
+}
+
+// Sayfa düzenini ekrana yansıt (CSS değişkenleri) ve şerit etiketlerini güncelle
+function applyPage() {
+  const pg = state.page;
+  const st = pageSheet.style;
+  st.setProperty('--pg-w', `${pg.w / 15}px`);
+  st.setProperty('--pg-h', `${pg.h / 15}px`);
+  st.setProperty('--pg-mt', `${pg.mt / 15}px`);
+  st.setProperty('--pg-mr', `${pg.mr / 15}px`);
+  st.setProperty('--pg-mb', `${pg.mb / 15}px`);
+  st.setProperty('--pg-ml', `${pg.ml / 15}px`);
+  const land = pg.w > pg.h;
+  const b1 = $('[data-wmenu="paper"]'), b2 = $('[data-wmenu="orient"]'), b3 = $('[data-wmenu="margins"]');
+  if (b1) b1.textContent = `📄 Kâğıt: ${paperName(pg)} ▾`;
+  if (b2) b2.textContent = `↻ Yön: ${land ? 'Yatay' : 'Dikey'} ▾`;
+  if (b3) { const k = marginPresetOf(pg); b3.textContent = `▭ Kenar boşlukları: ${k === 'ozel' ? 'Özel' : MARGIN_PRESETS.find((m) => m.key === k).name} ▾`; }
+  updateImgBox();
+  scheduleGuides();
+}
+
+// Sayfa düzenini değiştir (geri alınabilir)
+function setPage(patch) {
+  const prev = { ...state.page };
+  const next = normPage({ ...prev, ...patch });
+  if (['w', 'h', 'mt', 'mr', 'mb', 'ml'].every((k) => prev[k] === next[k])) return;
+  state.page = next;
+  applyPage();
+  wordHistPush({
+    undoFn: () => { state.page = { ...prev }; applyPage(); },
+    redoFn: () => { state.page = { ...next }; applyPage(); },
+  });
+}
+
+const marginDlg = $('#marginDlg');
+function openMarginDialog() {
+  const pg = state.page;
+  $('#mgTop').value = twCm(pg.mt); $('#mgBottom').value = twCm(pg.mb);
+  $('#mgLeft').value = twCm(pg.ml); $('#mgRight').value = twCm(pg.mr);
+  const onClose = () => {
+    marginDlg.removeEventListener('close', onClose);
+    if (marginDlg.returnValue !== 'ok') return;
+    if (['#mgTop', '#mgBottom', '#mgLeft', '#mgRight'].some((id) => $(id).value.trim() === '')) { showStatus('Geçerli bir ölçü girin (cm)', 3000); return; }
+    const v = { mt: cmTw($('#mgTop').value), mb: cmTw($('#mgBottom').value), ml: cmTw($('#mgLeft').value), mr: cmTw($('#mgRight').value) };
+    if (!Object.values(v).every((x) => Number.isFinite(x) && x >= 0)) { showStatus('Geçerli bir ölçü girin (cm)', 3000); return; }
+    const probe = normPage({ ...state.page, ...v });
+    if (probe.mt !== v.mt || probe.mb !== v.mb || probe.ml !== v.ml || probe.mr !== v.mr) { showStatus('Kenar boşlukları sayfaya sığmıyor (içerik alanı en az 1 cm olmalı)', 4000); return; }
+    setPage(v);
+  };
+  marginDlg.addEventListener('close', onClose);
+  marginDlg.returnValue = '';
+  marginDlg.showModal();
+  $('#mgTop').select();
+}
+
+function openPaperMenu(btn) {
+  if (!needWord()) return;
+  const rc = btn.getBoundingClientRect();
+  const pg = state.page, land = pg.w > pg.h, cur = paperName(pg);
+  const items = Object.entries(PAPERS).map(([k, [a, b]]) => ({
+    label: k, hint: `${twCm(a)} × ${twCm(b)} cm${cur === k ? '  ✓' : ''}`,
+    action: () => setPage(land ? { w: b, h: a } : { w: a, h: b }),
+  }));
+  showMenu(items, rc.left, rc.bottom + 2, 'paper');
+}
+function openOrientMenu(btn) {
+  if (!needWord()) return;
+  const rc = btn.getBoundingClientRect();
+  const pg = state.page, a = Math.min(pg.w, pg.h), b = Math.max(pg.w, pg.h), land = pg.w > pg.h;
+  showMenu([
+    { label: 'Dikey', hint: land ? '' : '✓', action: () => setPage({ w: a, h: b }) },
+    { label: 'Yatay', hint: land ? '✓' : '', action: () => setPage({ w: b, h: a }) },
+  ], rc.left, rc.bottom + 2, 'orient');
+}
+function openMarginsMenu(btn) {
+  if (!needWord()) return;
+  const rc = btn.getBoundingClientRect();
+  const cur = marginPresetOf(state.page);
+  const items = MARGIN_PRESETS.map((m) => ({ label: m.name, hint: cur === m.key ? `${m.hint}  ✓` : m.hint, action: () => setPage(m.v) }));
+  items.push({ sep: true });
+  items.push({ label: 'Özel…', hint: cur === 'ozel' ? '✓' : '', action: openMarginDialog });
+  showMenu(items, rc.left, rc.bottom + 2, 'margins');
+}
+
+// ---- Sayfa sınırı kılavuzları ve sayfa sayısı tahmini ----
+// İçerik tek uzun sayfa olarak görünür; sayfa sınırları içeriği itmeyen ince kesikli çizgilerle işaretlenir.
+// Tahmin: her elle sayfa sonu bölümünü, sayfanın içerik yüksekliğine (kâğıt - üst/alt boşluk - üstbilgi/altbilgi) bölerek bulunur.
+function hfHeightPx(el) {
+  return el.classList.contains('hidden') ? 0 : el.offsetHeight + parseFloat(getComputedStyle(el).marginTop || 0) + parseFloat(getComputedStyle(el).marginBottom || 0);
+}
+function pageBodyPx() {
+  const pg = state.page;
+  return (pg.h - pg.mt - pg.mb) / 15 - hfHeightPx(wHeader) - hfHeightPx(wFooter);
+}
+// Sayfa sınırları: [{ y (editör içi px), manual }]
+function pageBoundaries() {
+  const C = pageBodyPx();
+  const out = [];
+  const kids = [...editor.children];
+  if (!kids.length || C < 60) return out;
+  const base = editor.offsetTop;
+  const last = kids[kids.length - 1];
+  const end = last.offsetTop - base + last.offsetHeight;
+  const addSeg = (from, to) => { for (let y = from + C; y < to - 2; y += C) out.push({ y, manual: false }); };
+  let segStart = 0;
+  kids.forEach((ch) => {
+    if (!ch.classList.contains('pgbrk')) return;
+    const y = ch.offsetTop - base;
+    addSeg(segStart, y);
+    out.push({ y: y + ch.offsetHeight / 2, manual: true });
+    segStart = y + ch.offsetHeight;
+  });
+  addSeg(segStart, end);
+  return out;
+}
+function sayfaSayisi() {
+  if (state.mode !== 'word') return 1;
+  return 1 + pageBoundaries().length;
+}
+
+let guidesRaf = 0;
+function scheduleGuides() {
+  if (guidesRaf) return;
+  guidesRaf = requestAnimationFrame(() => { guidesRaf = 0; updateGuides(); });
+}
+function updateGuides() {
+  if (state.mode !== 'word' || !pageSheet.offsetParent) return;
+  const bounds = pageBoundaries();
+  pgGuides.style.top = `${editor.offsetTop}px`;
+  pgGuides.style.left = `${editor.offsetLeft}px`;
+  pgGuides.style.width = `${editor.offsetWidth}px`;
+  pgGuides.style.height = `${editor.offsetHeight}px`;
+  pgGuides.textContent = '';
+  bounds.forEach((b, i) => {
+    if (b.manual) return;
+    const d = document.createElement('div');
+    d.className = 'pg-line';
+    d.style.top = `${Math.round(b.y)}px`;
+    d.dataset.n = String(i + 2);
+    pgGuides.appendChild(d);
+  });
+  const total = String(1 + bounds.length);
+  state.pageCount = 1 + bounds.length;
+  document.querySelectorAll('.fld[data-fld="pages"]').forEach((el) => { if (el.textContent !== total) el.textContent = total; });
+  scheduleWordStats();
+}
+if (window.ResizeObserver) {
+  const ro = new ResizeObserver(() => scheduleGuides());
+  wordEds.forEach((el) => ro.observe(el));
+}
+window.addEventListener('resize', scheduleGuides);
+editor.addEventListener('input', scheduleGuides);
+
+// ---- Üstbilgi / altbilgi ----
+const fldChipHtml = (kind) => `<span class="fld" data-fld="${kind}" contenteditable="false">1</span>`;
+const hfEmpty = (el) => !el.querySelector('[data-fld], img') && !el.textContent.replace(/[\u200b\s]/g, '');
+
+// Boş ve odakta olmayan alan gizlenir (boş sayfa kenarında yer kaplamasın)
+function syncHf() {
+  [wHeader, wFooter].forEach((el) => {
+    const open = el.dataset.open === '1' || el.contains(document.activeElement);
+    el.classList.toggle('hidden', hfEmpty(el) && !open);
+  });
+  scheduleGuides();
+}
+function setHf(el, html) {
+  delete el.dataset.open;
+  el.innerHTML = html || '';
+  if (html) sanitizeWordDom(el);
+  syncHf();
+}
+[wHeader, wFooter].forEach((el) => {
+  el.addEventListener('focusout', () => setTimeout(() => { if (!el.contains(document.activeElement)) { delete el.dataset.open; syncHf(); } }, 0));
+  el.addEventListener('input', () => { if (!el.querySelector('p, div, li') && !el.firstChild) el.innerHTML = '<p><br></p>'; scheduleGuides(); });
+  el.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain')); });
+  el.addEventListener('dragover', (e) => e.preventDefault());
+  el.addEventListener('drop', (e) => e.preventDefault());
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) e.preventDefault(); });
+});
+
+function hfBlocks(el) {
+  if (hfEmpty(el)) return null;
+  const b = htmlToBlocks(el).filter((x) => !x.table && !x.pageBreak && !x.hr);
+  return b.length ? b : null;
+}
+
+function openHf(el) {
+  if (!needWord()) return;
+  el.dataset.open = '1';
+  el.classList.remove('hidden');
+  if (!el.firstChild) el.innerHTML = '<p><br></p>';
+  const r = document.createRange();
+  r.selectNodeContents(el.lastElementChild || el); r.collapse(false);
+  const s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+  el.focus();
+  el.scrollIntoView({ block: 'nearest' });
+  scheduleGuides();
+}
+function hfSnapshotEdit(el, fn) {
+  const before = el.innerHTML;
+  fn();
+  const after = el.innerHTML;
+  if (before === after) return;
+  const restore = (html) => () => { el.innerHTML = html; delete el.dataset.open; syncHf(); };
+  wordHistPush({ undoFn: restore(before), redoFn: restore(after) });
+  syncHf();
+}
+function removeHf(el) {
+  if (hfEmpty(el)) return;
+  hfSnapshotEdit(el, () => { el.innerHTML = ''; delete el.dataset.open; });
+  syncHf();
+}
+
+// Altbilgiye sayfa numarası paragrafı ekle ("Sayfa X" ya da "X / Y"); önceki sayfa numarası paragrafının yerini alır
+function insertPageNumber(align, withTotal) {
+  if (!needWord()) return;
+  hfSnapshotEdit(wFooter, () => {
+    [...wFooter.querySelectorAll('.fld')].forEach((chip) => {
+      const p = chip.closest('p, div');
+      if (!p || p === wFooter) return;
+      const rest = p.cloneNode(true);
+      rest.querySelectorAll('.fld').forEach((x) => x.remove());
+      if (!rest.textContent.replace(/[\s\/]|Sayfa|\u200b/gi, '')) p.remove();
+    });
+    if (hfEmpty(wFooter)) wFooter.innerHTML = '';
+    const html = withTotal ? `${fldChipHtml('page')} / ${fldChipHtml('pages')}` : `Sayfa ${fldChipHtml('page')}`;
+    wFooter.insertAdjacentHTML('beforeend', `<p style="text-align:${align}">${html}</p>`);
+  });
+  syncHf();
+  showStatus('Sayfa numarası altbilgiye eklendi');
+}
+function insertFieldAtCaret(kind) {
+  const ed = activeEd();
+  if (ed === editor) { showStatus('Önce üstbilgi ya da altbilgi içine tıklayın', 3000); return; }
+  ed.focus();
+  const s = window.getSelection();
+  if (!s.rangeCount || !ed.contains(s.anchorNode)) return;
+  hfSnapshotEdit(ed, () => {
+    const r = s.getRangeAt(0);
+    r.deleteContents();
+    const chip = document.createElement('span');
+    chip.className = 'fld'; chip.dataset.fld = kind; chip.setAttribute('contenteditable', 'false'); chip.textContent = '1';
+    r.insertNode(chip);
+    if (chip.parentNode === ed) { const p = document.createElement('p'); chip.replaceWith(p); p.appendChild(chip); }
+    const nr = document.createRange();
+    nr.setStartAfter(chip); nr.collapse(true);
+    s.removeAllRanges(); s.addRange(nr);
+  });
+  scheduleGuides();
+}
+
+function openHfMenu(btn) {
+  if (!needWord()) return;
+  const rc = btn.getBoundingClientRect();
+  const inHf = activeEd() !== editor;
+  const items = [
+    { label: 'Üstbilgiyi düzenle', action: () => openHf(wHeader) },
+    { label: 'Altbilgiyi düzenle', action: () => openHf(wFooter) },
+    { sep: true },
+    { label: 'Sayfa numarası: altbilgi ortası', hint: 'Sayfa X', action: () => insertPageNumber('center', false) },
+    { label: 'Sayfa numarası: altbilgi ortası', hint: 'X / Y', action: () => insertPageNumber('center', true) },
+    { label: 'Sayfa numarası: altbilgi sağı', hint: 'Sayfa X', action: () => insertPageNumber('right', false) },
+    { label: 'Sayfa numarası: altbilgi sağı', hint: 'X / Y', action: () => insertPageNumber('right', true) },
+    { sep: true },
+    { label: 'İmlece sayfa numarası alanı ekle', disabled: !inHf, action: () => insertFieldAtCaret('page') },
+    { label: 'İmlece toplam sayfa alanı ekle', disabled: !inHf, action: () => insertFieldAtCaret('pages') },
+    { sep: true },
+    { label: 'Üstbilgiyi kaldır', disabled: hfEmpty(wHeader), action: () => removeHf(wHeader) },
+    { label: 'Altbilgiyi kaldır', disabled: hfEmpty(wFooter), action: () => removeHf(wFooter) },
+  ];
+  showMenu(items, rc.left, rc.bottom + 2, 'hf');
+}
+
+// Sayfa kenar boşluğuna çift tıklayınca üstbilgi / altbilgi açılır
+pageSheet.addEventListener('dblclick', (e) => {
+  if (e.target !== pageSheet) return;
+  const r = editor.getBoundingClientRect();
+  if (e.clientY < r.top) openHf(wHeader); else if (e.clientY > r.bottom) openHf(wFooter);
+});
+
+function wordAction(name) {
+  if (!needWord()) return;
+  switch (name) {
+    case 'image': return pickAndInsertImage();
+    case 'link': return openLinkDialog();
+    case 'hr': return insertHr();
+    case 'pagebreak': return insertPageBreak();
+    case 'indent': return changeIndent(1);
+    case 'outdent': return changeIndent(-1);
+    case 'clearfmt': return clearFormat();
+    case 'painter': return togglePainter();
+    default: return undefined;
+  }
+}
 
 // ===================== Excel editörü: veri modeli =====================
 
@@ -5073,6 +6920,9 @@ function fileMenuItems() {
     { label: 'Kaydet', hint: 'Ctrl+S', action: () => handleAction('save') },
     { label: 'Farklı kaydet…', hint: 'Ctrl+Shift+S', action: () => handleAction('save-as') },
     { sep: true },
+    { label: 'Yazdır…', hint: 'Ctrl+P', action: () => handleAction('print') },
+    { label: 'PDF olarak dışa aktar…', action: () => handleAction('export-pdf') },
+    { sep: true },
     { label: 'Yeni Word belgesi', hint: 'Ctrl+N', action: () => handleAction('new-word') },
     { label: 'Yeni Excel tablosu', hint: 'Ctrl+Shift+N', action: () => handleAction('new-excel') },
     { sep: true },
@@ -7087,7 +8937,17 @@ document.addEventListener('click', (e) => {
     openToolbarMenu(btn.dataset.xlMenu, btn);
   } else if (btn.dataset.wmenu) {
     if (popupSuppress === btn.dataset.wmenu) { popupSuppress = null; return; }
-    openWordTableMenu(btn);
+    const wm = btn.dataset.wmenu;
+    if (wm === 'spacing') openSpacingMenu(btn);
+    else if (wm === 'case') openCaseMenu(btn);
+    else if (wm === 'paper') openPaperMenu(btn);
+    else if (wm === 'orient') openOrientMenu(btn);
+    else if (wm === 'margins') openMarginsMenu(btn);
+    else if (wm === 'hf') openHfMenu(btn);
+    else if (wm === 'spell') openSpellMenu(btn);
+    else openWordTableMenu(btn);
+  } else if (btn.dataset.wact) {
+    wordAction(btn.dataset.wact);
   } else if (btn.dataset.zoom) {
     if (btn.dataset.zoom === 'in') zoomStep(1);
     else if (btn.dataset.zoom === 'out') zoomStep(-1);
@@ -7096,7 +8956,7 @@ document.addEventListener('click', (e) => {
 });
 
 // Araç çubuğu butonları editörün odağını çalmasın
-document.querySelectorAll('.toolbar button, .tabbar button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
+document.querySelectorAll('.toolbar button, .tabbar button, .wstatus button').forEach((b) => b.addEventListener('mousedown', (e) => e.preventDefault()));
 
 // Şerit sekmeleri: editör başına seçili sekme hatırlanır; gizli sekmedeki düğmeler DOM'da kalır (etkin durum güncellemeleri sürer)
 function setRibbonTab(mode, tab) {
@@ -7118,10 +8978,16 @@ function handleAction(action) {
     case 'save': return save(false);
     case 'save-as': return save(true);
     case 'home': return goHome();
+    case 'print': return printDoc('print');
+    case 'export-pdf': return printDoc('pdf');
     case 'zoom-in': return zoomStep(1);
     case 'zoom-out': return zoomStep(-1);
     case 'zoom-reset': return setZoom(1);
     case 'insert-table': return state.mode === 'word' ? insertWordTable() : undefined;
+    case 'insert-image': return wordAction('image');
+    case 'insert-link': return wordAction('link');
+    case 'insert-pagebreak': return wordAction('pagebreak');
+    case 'insert-hr': return wordAction('hr');
     case 'undo': return doUndo();
     case 'redo': return doRedo();
     case 'find': return openFind(false);
@@ -7159,13 +9025,18 @@ function inTextInput() {
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
 }
 function doUndo() {
-  if (state.mode === 'excel' && !inTextInput()) xlUndo(); else document.execCommand('undo');
+  if (state.mode === 'excel' && !inTextInput()) xlUndo();
+  else if (state.mode === 'word' && !inTextInput() && wordHistUndo()) { /* öznitelik / metin işlemi geri alındı */ }
+  else document.execCommand('undo');
 }
 function doRedo() {
-  if (state.mode === 'excel' && !inTextInput()) xlRedo(); else document.execCommand('redo');
+  if (state.mode === 'excel' && !inTextInput()) xlRedo();
+  else if (state.mode === 'word' && !inTextInput() && wordHistRedo()) { /* yinelendi */ }
+  else document.execCommand('redo');
 }
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && painter.fmt) { cancelPainter(); showStatus('Biçim boyacısı iptal edildi'); return; }
   if (e.key === 'Escape' && (!menuEl.classList.contains('hidden') || !paletteEl.classList.contains('hidden'))) { hidePopups(); return; }
   if (e.key === 'F3') { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); return; }
   if (e.key === 'F5' && e.altKey && state.mode === 'excel') {
@@ -7187,12 +9058,20 @@ document.addEventListener('keydown', (e) => {
     if (k === 'y' || e.shiftKey) xlRedo(); else xlUndo();
     return;
   }
+  if (state.mode === 'word' && !inTextInput() && !e.altKey && (k === 'z' || k === 'y')) {
+    // Özel geri alma yığınında iş varsa burada işle; yoksa tarayıcının / menünün yerel geri alması çalışsın
+    const redo = k === 'y' || e.shiftKey;
+    if (redo ? wordHist.redo.length : wordHist.undo.length) { e.preventDefault(); if (redo) doRedo(); else doUndo(); return; }
+  }
+  if (k === 'k' && !e.shiftKey && !e.altKey && state.mode === 'word') { e.preventDefault(); openLinkDialog(); return; }
   if (k === 'l' && e.shiftKey && !e.altKey && state.mode === 'excel') { e.preventDefault(); toggleFilter(); return; }
   if (k === 'f') { e.preventDefault(); openFind(false); }
   else if (k === 'h') { e.preventDefault(); openFind(true); }
   else if (k === 's') { e.preventDefault(); save(e.shiftKey); }
   else if (k === 'o') { e.preventDefault(); openFile(); }
+  else if (k === 'p' && !e.shiftKey && !e.altKey) { e.preventDefault(); printDoc('print'); }
   else if (k === 'n') { e.preventDefault(); if (e.shiftKey) newExcel(); else newWord(); }
+  else if ((k === '=' || k === '+') && state.mode === 'word' && e.shiftKey && e.code === 'Equal') { e.preventDefault(); exec('superscript'); } // Ctrl+Shift+= üst simge; Ctrl+= ve Ctrl+sayısal + yakınlaştırır
   else if (k === '=' || k === '+') { e.preventDefault(); zoomStep(1); }
   else if (k === '-') { e.preventDefault(); zoomStep(-1); }
   else if (k === '0') { e.preventDefault(); setZoom(1); }
@@ -7560,5 +9439,528 @@ function scheduleFindRefresh() {
 editor.addEventListener('input', scheduleFindRefresh);
 grid.addEventListener('input', scheduleFindRefresh);
 window.addEventListener('resize', positionFindBar);
+
+// ===================== Yazdır / PDF'e aktar =====================
+// Baskı görünümü @media print CSS'i ile kurulur (şerit, ızgara, kılavuzlar gizlenir); gövdeye `print-word` / `print-excel`
+// sınıfı eklenir ve dinamik <style> ile @page boyutu verilir. Üretimi ana süreç yapar: bridge.printDoc({ mode, name, pdf }).
+// Word üstbilgi / altbilgisi her sayfada tekrar etsin diye Chromium'un üstbilgi / altbilgi şablonlarıyla (displayHeaderFooter) basılır.
+
+const PR_FONT = "Calibri, 'Segoe UI', Arial, sans-serif"; // şablon HTML'inde çift tırnak kullanılmaz (stil özniteliği içinde)
+
+// Üstbilgi / altbilgi alanını Chromium şablon HTML'ine çevirir: .fld çipleri sayfa numarası / toplam sayfa span'lerine,
+// biçim satır içi stille taşınır (şablonda dış CSS yoktur). { html, h } (h: ekrandaki yükseklik px)
+function hfTemplateParts(el) {
+  if (!el || hfEmpty(el)) return { html: '', h: 0 };
+  const zoom = state.zoom.word || 1;
+  const blocks = [...el.children].filter((c) => /^(P|DIV|H[1-6]|LI)$/.test(c.tagName));
+  const srcs = blocks.length ? blocks : [el];
+  let h = 0;
+  const out = srcs.map((b) => {
+    h += b.getBoundingClientRect().height / zoom;
+    const cs = getComputedStyle(b);
+    let al = cs.textAlign;
+    al = al === 'center' ? 'center' : al === 'right' || al === 'end' ? 'right' : al === 'justify' ? 'justify' : 'left';
+    const c = b.cloneNode(true);
+    c.querySelectorAll('.fld').forEach((f) => {
+      const sp = document.createElement('span');
+      sp.className = f.dataset.fld === 'pages' ? 'totalPages' : 'pageNumber';
+      f.replaceWith(sp);
+    });
+    c.querySelectorAll('*').forEach((n) => {
+      [...n.attributes].forEach((a) => { if (a.name !== 'style' && a.name !== 'class' && a.name !== 'src') n.removeAttribute(a.name); });
+      if (n.getAttribute('class') && !/^(pageNumber|totalPages)$/.test(n.getAttribute('class'))) n.removeAttribute('class');
+    });
+    const inner = c === el ? c.innerHTML : c.innerHTML;
+    const st = b.getAttribute('style') ? ` ${String(b.getAttribute('style')).replace(/"/g, "'")}` : '';
+    return `<div style="margin:0;text-align:${al};${st}">${inner || '&nbsp;'}</div>`;
+  }).join('');
+  return { html: out, h };
+}
+
+function hfTemplate(parts, ml, mr, where, off) {
+  if (!parts.html) return '<span></span>';
+  const pos = where === 'top' ? `top:${off}px` : `bottom:${off}px`;
+  return `<div style="position:absolute;left:0;right:0;${pos};box-sizing:border-box;padding:0 ${mr}px 0 ${ml}px;font-family:${PR_FONT};font-size:13px;line-height:1.4;color:#444;-webkit-print-color-adjust:exact;">${parts.html}</div>`;
+}
+
+let printStyleEl = null;
+function setPrintStyle(css) {
+  if (!printStyleEl) { printStyleEl = document.createElement('style'); printStyleEl.id = 'printStyle'; document.head.appendChild(printStyleEl); }
+  printStyleEl.textContent = css;
+}
+function endPrint() {
+  document.body.classList.remove('print-word', 'print-excel');
+  if (printStyleEl) printStyleEl.textContent = '';
+  $('#printArea').textContent = '';
+}
+
+// Sistem yazdırma penceresi (webContents.print) üstbilgi / altbilgi şablonu desteklemez; onun yerine @page kenar kutuları
+// (@top-* / @bottom-*) kullanılır: yalnızca düz metin + sayfa numarası / toplam sayfa sayacı, paragraf hizasına göre sol / orta / sağ kutu.
+function marginBoxCss(el, where) {
+  if (!el || hfEmpty(el)) return '';
+  const str = (t) => `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\s*\n\s*/g, ' ')}"`;
+  const boxes = { left: [], center: [], right: [] };
+  const blocks = [...el.children].filter((c) => /^(P|DIV|H[1-6]|LI)$/.test(c.tagName));
+  (blocks.length ? blocks : [el]).forEach((b) => {
+    const al = getComputedStyle(b).textAlign;
+    const key = al === 'center' ? 'center' : al === 'right' || al === 'end' ? 'right' : 'left';
+    const parts = [];
+    const walk = (n) => {
+      n.childNodes.forEach((ch) => {
+        if (ch.nodeType === Node.TEXT_NODE) { const t = ch.nodeValue.replace(/\u200b/g, ''); if (t) parts.push(str(t)); }
+        else if (ch.nodeType === Node.ELEMENT_NODE) {
+          if (ch.dataset && ch.dataset.fld) parts.push(ch.dataset.fld === 'pages' ? 'counter(pages)' : 'counter(page)');
+          else if (ch.tagName === 'BR') parts.push('"\\A "');
+          else walk(ch);
+        }
+      });
+    };
+    walk(b);
+    if (parts.length) boxes[key].push(parts.join(' '));
+  });
+  const sep = ' "\\A " ';
+  return Object.entries(boxes).filter(([, v]) => v.length).map(([k, v]) =>
+    `@${where}-${k} { content: ${v.join(sep)}; white-space: pre-line; text-align: ${k}; font: 13px ${PR_FONT}; color: #444; ${where === 'top' ? 'vertical-align: bottom; padding-bottom: 6px;' : 'vertical-align: top; padding-top: 6px;'} }`).join('\n');
+}
+
+// Word: kâğıt boyutu ve kenar boşlukları state.page'den; üstbilgi / altbilgi şablonla her sayfada
+function prepareWordPrint(mode) {
+  const pg = state.page;
+  const inch = (tw) => tw / 1440;
+  const hp = hfTemplateParts(wHeader), fp = hfTemplateParts(wFooter);
+  const GAP = 8, HF_OFF = 47; // Word gibi: üstbilgi / altbilgi kenardan ~1,25 cm; gövde onların altında kalır
+  const px = (tw) => tw / 15;
+  let mt = px(pg.mt), mb = px(pg.mb);
+  const topOff = Math.max(8, Math.min(HF_OFF, mt - hp.h - GAP));
+  const botOff = Math.max(8, Math.min(HF_OFF, mb - fp.h - GAP));
+  if (hp.h) mt = Math.max(mt, topOff + hp.h + GAP);   // üstbilgi sığmıyorsa gövdeyi aşağı it
+  if (fp.h) mb = Math.max(mb, botOff + fp.h + GAP);
+  const ml = px(pg.ml), mr = px(pg.mr);
+  const m = { top: mt / 96, bottom: mb / 96, left: ml / 96, right: mr / 96 };
+  const boxes = mode === 'pdf' ? '' : `${marginBoxCss(wHeader, 'top')}\n${marginBoxCss(wFooter, 'bottom')}`;
+  setPrintStyle(`@page { size: ${pg.w / 1440}in ${pg.h / 1440}in; margin: ${mt}px ${mr}px ${mb}px ${ml}px; ${boxes} }`);
+  document.body.classList.add('print-word');
+  const has = mode === 'pdf' && !!(hp.html || fp.html);
+  return {
+    name: fileName(),
+    pdf: {
+      pageSize: { width: pg.w / 1440, height: pg.h / 1440 },
+      margins: m,
+      displayHeaderFooter: has,
+      headerTemplate: hfTemplate(hp, ml, mr, 'top', topOff),
+      footerTemplate: hfTemplate(fp, ml, mr, 'bottom', botOff),
+    },
+  };
+}
+
+// ---- Excel ----
+const printOpts = { orient: 'portrait', fit: false, grid: true };
+const printDlg = $('#printDlg');
+function askPrintOptions(mode) {
+  return new Promise((resolve) => {
+    $('#printTitle').textContent = mode === 'pdf' ? 'PDF dışa aktarma seçenekleri' : 'Yazdırma seçenekleri';
+    $('#printOk').textContent = mode === 'pdf' ? 'PDF oluştur' : 'Yazdır';
+    $('#prOrient').value = printOpts.orient;
+    $('#prFit').checked = printOpts.fit;
+    $('#prGrid').checked = printOpts.grid;
+    const onClose = () => {
+      printDlg.removeEventListener('close', onClose);
+      if (printDlg.returnValue !== 'ok') { resolve(false); return; }
+      printOpts.orient = $('#prOrient').value;
+      printOpts.fit = $('#prFit').checked;
+      printOpts.grid = $('#prGrid').checked;
+      resolve(true);
+    };
+    printDlg.addEventListener('close', onClose);
+    printDlg.returnValue = '';
+    printDlg.showModal();
+  });
+}
+
+// Etkin sayfanın kullanılan alanı: veri, birleştirmeler ve dolgu / kenarlıklı hücreler
+function printExtent(sh) {
+  let rows = 0, cols = 0;
+  sh.data.forEach((row, r) => {
+    for (let c = row.length - 1; c >= 0; c--) { if (row[c] !== '' && row[c] != null) { rows = Math.max(rows, r + 1); cols = Math.max(cols, c + 1); break; } }
+  });
+  sheetMerges(sh).forEach((m) => { rows = Math.max(rows, m.r2 + 1); cols = Math.max(cols, m.c2 + 1); });
+  Object.entries(sh.fmt).forEach(([k, f]) => {
+    if (!f || !(f.fill || f.border)) return;
+    const [r, c] = k.split(',').map(Number);
+    if (r < MAX_ROWS && c < MAX_COLS) { rows = Math.max(rows, r + 1); cols = Math.max(cols, c + 1); }
+  });
+  return { rows: Math.min(rows, MAX_ROWS), cols: Math.min(cols, MAX_COLS) };
+}
+
+function buildPrintTables(visRows, colChunks, opts) {
+  const sh = sheet();
+  const rowSet = new Set(visRows);
+  const area = $('#printArea');
+  area.textContent = '';
+  area.classList.toggle('pr-grid-off', !opts.grid);
+  if (calcDirty) { calcCache.clear(); calcDirty = false; }
+  colChunks.forEach((chunk) => {
+    const cidx = new Map(chunk.map((c, i) => [c, i]));
+    const tbl = document.createElement('table');
+    tbl.className = 'pr-chunk';
+    const cg = document.createElement('colgroup');
+    let total = 0;
+    chunk.forEach((c) => { const col = document.createElement('col'); col.style.width = `${colWidth(c)}px`; total += colWidth(c); cg.appendChild(col); });
+    tbl.appendChild(cg);
+    tbl.style.width = `${total}px`;
+    const tb = document.createElement('tbody');
+    visRows.forEach((r) => {
+      const tr = document.createElement('tr');
+      tr.style.height = `${rowHeight(r)}px`;
+      chunk.forEach((c) => {
+        const mg = mergeAt(r, c);
+        if (mg && (r !== mg.r1 || c !== mg.c1)) {
+          // kapsanan hücre: çapa bu parçada çiziliyorsa atla, değilse boş hücre
+          if (rowSet.has(mg.r1) && cidx.has(mg.c1)) return;
+        }
+        const td = document.createElement('td');
+        if (mg && r === mg.r1 && c === mg.c1) {
+          let rs = 0, cs = 0;
+          for (let rr = mg.r1; rr <= mg.r2; rr++) if (rowSet.has(rr)) rs++;
+          for (let cc = mg.c1; cc <= mg.c2; cc++) if (cidx.has(cc)) cs++;
+          if (rs > 1) td.rowSpan = rs;
+          if (cs > 1) td.colSpan = cs;
+        }
+        renderCellContent(td, r, c);
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb);
+    area.appendChild(tbl);
+  });
+  return area;
+}
+
+function prepareExcelPrint() {
+  const sh = sheet();
+  const ext = printExtent(sh);
+  if (!ext.rows || !ext.cols) return null;
+  const land = printOpts.orient === 'landscape';
+  const PW = land ? 11.69 : 8.27, PH = land ? 8.27 : 11.69; // A4 (inç)
+  const M = { top: 0.55, bottom: 0.65, left: 0.55, right: 0.55 };
+  const availPx = (PW - M.left - M.right) * 96;
+  const visRows = [], visCols = [];
+  for (let r = 0; r < ext.rows; r++) if (!rowHidden(r, sh)) visRows.push(r);
+  for (let c = 0; c < ext.cols; c++) if (!colHidden(c, sh)) visCols.push(c);
+  if (!visRows.length || !visCols.length) return null;
+  const totalW = visCols.reduce((a, c) => a + colWidth(c), 0);
+  let chunks, zoom = 1;
+  if (printOpts.fit) { chunks = [visCols]; zoom = Math.min(1, availPx / totalW); }
+  else {
+    // sığdırma kapalı: sütunlar sayfa genişliğine göre parçalanır (önce aşağı, sonra yana — Excel gibi)
+    chunks = []; let cur = [], w = 0;
+    visCols.forEach((c) => { const cw = colWidth(c); if (cur.length && w + cw > availPx) { chunks.push(cur); cur = []; w = 0; } cur.push(c); w += cw; });
+    if (cur.length) chunks.push(cur);
+  }
+  const area = buildPrintTables(visRows, chunks, printOpts);
+  area.style.zoom = zoom < 1 ? String(Math.max(0.1, zoom)) : '';
+  setPrintStyle(`@page { size: ${PW}in ${PH}in; margin: ${M.top}in ${M.right}in ${M.bottom}in ${M.left}in; }`);
+  document.body.classList.add('print-excel');
+  const pad = M.left * 96;
+  const esc = escapeHtml(sh.name);
+  const footer = `<div style="position:absolute;left:0;right:0;bottom:26px;box-sizing:border-box;padding:0 ${pad}px;display:flex;justify-content:space-between;font-family:${PR_FONT};font-size:10px;color:#555;"><span>${esc}</span><span>Sayfa <span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`;
+  return {
+    name: fileName(),
+    pdf: { pageSize: { width: PW, height: PH }, margins: M, displayHeaderFooter: true, headerTemplate: '<span></span>', footerTemplate: footer },
+  };
+}
+
+let printing = false;
+async function printDoc(mode) {
+  if (state.mode === 'start') { showStatus('Önce bir belge açın', 3000); return; }
+  if (printing) return;
+  printing = true;
+  try {
+    hidePopups();
+    if (state.mode === 'excel') {
+      const cell = document.activeElement;
+      if (cell && cell.tagName === 'TD') cell.blur(); // düzenleme açıksa değeri işle
+      if (!(await askPrintOptions(mode))) return;
+    }
+    const prep = state.mode === 'word' ? prepareWordPrint(mode) : prepareExcelPrint(mode);
+    if (!prep) { showStatus('Yazdırılacak veri yok', 3000); return; }
+    const res = await bridge.printDoc({ mode, name: prep.name, pdf: prep.pdf });
+    if (res && res.error) showStatus(res.error, 5000);
+    else if (res && res.path) showStatus(`PDF kaydedildi: ${res.path.split(/[\\/]/).pop()}`, 4000);
+  } catch (e) {
+    showStatus('Yazdırılamadı: ' + (e && e.message ? e.message : e), 5000);
+  } finally {
+    endPrint();
+    printing = false;
+  }
+}
+
+// ===================== Yazım denetimi =====================
+// Electron'un yerleşik denetimi; ayarlar ana süreçte (userData/ayarlar.json). Excel hücrelerinde kapalıdır.
+
+const spell = { acik: true, diller: ['tr', 'en-US'] };
+const SPELL_LANGS = [
+  { key: 'tr', label: 'Türkçe', v: ['tr'] },
+  { key: 'en', label: 'İngilizce', v: ['en-US'] },
+  { key: 'both', label: 'Türkçe ve İngilizce', v: ['tr', 'en-US'] },
+];
+const spellLangKey = () => (spell.diller.length > 1 ? 'both' : spell.diller[0] === 'en-US' ? 'en' : 'tr');
+
+function applySpell() {
+  wordEds.forEach((el) => el.setAttribute('spellcheck', spell.acik ? 'true' : 'false'));
+  const b = $('#spellBtn');
+  if (b) b.textContent = `${spell.acik ? '✔' : '✖'} Yazım denetimi: ${spell.acik ? 'Açık' : 'Kapalı'} ▾`;
+}
+async function loadSettings() {
+  try {
+    const a = await bridge.getSettings();
+    if (a && a.yazim) { spell.acik = !!a.yazim.acik; spell.diller = a.yazim.diller && a.yazim.diller.length ? a.yazim.diller : ['tr', 'en-US']; }
+  } catch (_) { /* varsayılan */ }
+  applySpell();
+}
+async function setSpell(patch) {
+  const a = await bridge.setSpell(patch);
+  if (a && a.yazim) { spell.acik = !!a.yazim.acik; spell.diller = a.yazim.diller; }
+  applySpell();
+}
+function openSpellMenu(btn) {
+  if (!needWord()) return;
+  const rc = btn.getBoundingClientRect();
+  const cur = spellLangKey();
+  const items = [{ label: spell.acik ? 'Yazım denetimini kapat' : 'Yazım denetimini aç', action: () => setSpell({ acik: !spell.acik }) }, { sep: true }];
+  SPELL_LANGS.forEach((l) => items.push({ label: l.label, hint: cur === l.key ? '✓' : '', action: () => setSpell({ diller: l.v, acik: true }) }));
+  items.push({ sep: true });
+  items.push({ label: 'Sözlükler ilk kullanımda internetten iner', disabled: true, action: () => {} });
+  showMenu(items, rc.left, rc.bottom + 2, 'spell');
+}
+
+// Sayfanın kendi sağ tık menüsü (tablo hücresi): yerel olay (ana süreç) gelince yazım önerileriyle birlikte açılır;
+// 300 ms içinde gelmezse (ör. düz tarayıcı) önerisiz açılır. Sayfa menü beklemiyorsa bilgi yerel menüye devredilir.
+let ctxPending = null;
+function deferContextMenu(build) {
+  const p = { done: false, timer: 0 };
+  p.fire = (info) => {
+    if (p.done) return;
+    p.done = true; clearTimeout(p.timer);
+    if (ctxPending === p) ctxPending = null;
+    const m = build(info);
+    showMenu(m.items, m.x, m.y);
+  };
+  p.timer = setTimeout(() => p.fire(null), 300);
+  ctxPending = p;
+}
+bridge.onContextInfo((info) => {
+  const p = ctxPending;
+  if (p && !p.done) p.fire(info); else bridge.nativeContext(info);
+});
+
+// Öneriler İngilizce (Hunspell) sözlüğünden gelir; Türkçe denetim Windows'un kendi denetimiyle yapıldığında Türkçe öneri üretilemez.
+// Türkçe harf içeren kelimeler için İngilizce önerileri göstermek yanıltıcı olur.
+const TR_LETTERS = /[çğıöşüÇĞİÖŞÜ]/;
+function spellMenuItems(info) {
+  if (!spell.acik || !info || !info.misspelledWord) return [];
+  const word = info.misspelledWord;
+  const sugg = TR_LETTERS.test(word) ? [] : (info.dictionarySuggestions || []).slice(0, 5);
+  const items = sugg.length ? sugg.map((o) => ({
+    label: o,
+    action: () => {
+      editor.focus();
+      if (String(window.getSelection()) === word) document.execCommand('insertText', false, o);
+      else bridge.replaceMisspelling(o);
+    },
+  })) : [{ label: '(öneri yok)', disabled: true, action: () => {} }];
+  items.push({ label: 'Sözlüğe ekle', action: async () => { await bridge.addToDictionary(word); recheckSpelling(); } });
+  items.push({ sep: true });
+  return items;
+}
+// Sözlüğe eklenen kelimenin altındaki çizgi hemen kalksın: öznitelik kapatıp açmak yeniden denetler
+function recheckSpelling() {
+  if (!spell.acik) return;
+  wordEds.forEach((el) => el.setAttribute('spellcheck', 'false'));
+  setTimeout(applySpell, 50);
+}
+
+// ===================== Word kelime sayacı =====================
+
+const wstat = { t: 0, dirty: true, full: null };
+const wStatsBtn = $('#wStats');
+const segWord = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter('tr', { granularity: 'word' }) : null;
+const nf0 = new Intl.NumberFormat('tr');
+
+function countWords(text) {
+  if (!text) return 0;
+  if (segWord) { let n = 0; for (const s of segWord.segment(text)) if (s.isWordLike) n++; return n; }
+  const m = text.match(/\S+/g);
+  return m ? m.length : 0;
+}
+const countChars = (t) => { let n = 0; for (const _ of t) n++; return n; }; // kod noktası sayar (emoji / birleşik harf tek)
+
+function computeWordStats() {
+  const text = editor.innerText.replace(/\u200b/g, '');
+  const flat = text.replace(/\n/g, '');
+  const lines = text.split('\n').filter((l) => l.trim() !== '');
+  return { words: countWords(text), chars: countChars(flat), charsNoSpace: countChars(flat.replace(/\s/g, '')), paras: lines.length };
+}
+function scheduleWordStats(delay = 300) {
+  if (state.mode !== 'word') return;
+  clearTimeout(wstat.t);
+  wstat.t = setTimeout(updateWordStats, delay);
+}
+function updateWordStats() {
+  if (state.mode !== 'word') return;
+  if (wstat.dirty || !wstat.full) { wstat.full = computeWordStats(); wstat.dirty = false; }
+  const f = wstat.full;
+  let sel = '';
+  const s = window.getSelection();
+  if (s.rangeCount && !s.isCollapsed && editor.contains(s.anchorNode)) {
+    const t = String(s);
+    if (t) sel = ` · seçili: ${nf0.format(countWords(t))} kelime, ${nf0.format(countChars(t.replace(/\n/g, '')))} karakter`;
+  }
+  wStatsBtn.textContent = `Sayfa ~${sayfaSayisi()} · ${nf0.format(f.words)} kelime · ${nf0.format(f.chars)} karakter${sel}`;
+}
+editor.addEventListener('input', () => { wstat.dirty = true; scheduleWordStats(); });
+document.addEventListener('selectionchange', () => { if (state.mode === 'word') scheduleWordStats(200); });
+wStatsBtn.addEventListener('click', () => {
+  if (wstat.dirty) { wstat.full = computeWordStats(); wstat.dirty = false; }
+  const f = wstat.full || computeWordStats();
+  const rc = wStatsBtn.getBoundingClientRect();
+  showMenu([
+    { label: 'Kelime', hint: nf0.format(f.words), disabled: true, action: () => {} },
+    { label: 'Karakter (boşluklarla)', hint: nf0.format(f.chars), disabled: true, action: () => {} },
+    { label: 'Karakter (boşluksuz)', hint: nf0.format(f.charsNoSpace), disabled: true, action: () => {} },
+    { label: 'Paragraf', hint: nf0.format(f.paras), disabled: true, action: () => {} },
+    { label: 'Sayfa (tahmini)', hint: `~${sayfaSayisi()}`, disabled: true, action: () => {} },
+  ], rc.left, rc.top - 150, 'wstats');
+  const mr = menuEl.getBoundingClientRect();
+  menuEl.style.top = `${Math.max(4, rc.top - mr.height - 4)}px`;
+});
+
+// ===================== Otomatik kurtarma =====================
+// Kirli belge için değişiklikten ~10 sn sonra, sonra en çok ~60 sn'de bir kopya ana sürece gönderilir
+// (userData/kurtarma/). Kaydedilince / başlangıç ekranına dönülünce / temiz kapanınca silinir.
+
+const rec = { timer: 0, lastWrite: 0, cost: 0, busy: false };
+const REC_FIRST = 10000, REC_EVERY = 60000;
+
+function recoverySnapshot() {
+  if (state.mode === 'word') {
+    return {
+      type: 'word', path: state.path, name: fileName(),
+      data: {
+        html: editor.innerHTML.replace(/ class="csel"/g, '').replace(/\scsel\b/g, ''),
+        page: { ...state.page },
+        header: hfEmpty(wHeader) ? '' : wHeader.innerHTML,
+        footer: hfEmpty(wFooter) ? '' : wFooter.innerHTML,
+      },
+    };
+  }
+  if (state.mode === 'excel') {
+    return {
+      type: 'excel', path: state.path, name: fileName(),
+      data: {
+        sheets: trimmedSheets(),
+        // SQL parolaları kurtarma dosyasına yazılmaz
+        connections: state.connections.map((c) => ({ ...c, password: '', mashup: undefined })),
+      },
+    };
+  }
+  return null;
+}
+
+async function recoveryFlush() {
+  rec.timer = 0;
+  if (!state.dirty || rec.busy || (state.mode !== 'word' && state.mode !== 'excel')) return;
+  rec.busy = true;
+  const t0 = performance.now();
+  try {
+    const snap = recoverySnapshot();
+    if (snap) await bridge.recoveryWrite(snap);
+  } catch (_) { /* kurtarma sessiz çalışır */ }
+  rec.busy = false;
+  rec.lastWrite = Date.now();
+  rec.cost = performance.now() - t0;
+}
+
+function recoveryNote(dirty) {
+  if (!dirty) { // temiz: zamanlayıcıyı bırak, kopyayı sil
+    clearTimeout(rec.timer); rec.timer = 0;
+    if (rec.lastWrite || rec.busy) { rec.lastWrite = 0; bridge.recoveryDelete().catch(() => {}); }
+    return;
+  }
+  if (rec.timer) return;
+  // büyük belgede yazma maliyeti yüksekse sıklığı seyrelt (en az 30× yazma süresi)
+  const sinceLast = rec.lastWrite ? Date.now() - rec.lastWrite : Infinity;
+  const gap = Math.max(REC_EVERY, rec.cost * 30);
+  const delay = rec.lastWrite ? Math.max(REC_FIRST, gap - sinceLast) : REC_FIRST;
+  rec.timer = setTimeout(recoveryFlush, delay);
+}
+
+const recoveryBox = $('#recoveryBox');
+async function refreshRecoveryBox() {
+  if (!window.api) return;
+  let list = [];
+  try { list = await bridge.recoveryList(); } catch (_) { /* yok say */ }
+  if (state.mode !== 'start' || !list.length) { recoveryBox.classList.add('hidden'); recoveryBox.textContent = ''; return; }
+  recoveryBox.textContent = '';
+  const h = document.createElement('h4');
+  h.textContent = `Kaydedilmemiş ${list.length} belge kurtarıldı`;
+  recoveryBox.appendChild(h);
+  list.forEach((it) => {
+    const row = document.createElement('div');
+    row.className = 'rc-row';
+    const info = document.createElement('div');
+    info.className = 'rc-info';
+    const nm = document.createElement('div');
+    nm.className = 'rc-name';
+    nm.textContent = it.name || (it.type === 'word' ? 'Adsız Word belgesi' : 'Adsız Excel tablosu');
+    nm.title = it.path || '';
+    const meta = document.createElement('div');
+    meta.className = 'rc-meta';
+    meta.textContent = `${it.type === 'word' ? 'Word belgesi' : 'Excel tablosu'} · ${new Date(it.time).toLocaleString('tr')}`;
+    info.append(nm, meta);
+    const b1 = document.createElement('button');
+    b1.className = 'primary'; b1.textContent = 'Geri yükle';
+    b1.addEventListener('click', () => restoreRecovery(it.id));
+    const b2 = document.createElement('button');
+    b2.textContent = 'Sil';
+    b2.addEventListener('click', async () => {
+      const r = await bridge.message({ type: 'warning', message: `"${nm.textContent}" için kurtarılan kopya silinsin mi?`, detail: 'Bu işlem geri alınamaz.', buttons: ['Sil', 'İptal'], cancelId: 1 });
+      if (r !== 0) return;
+      await bridge.recoveryDelete(it.id);
+      refreshRecoveryBox();
+    });
+    row.append(info, b1, b2);
+    recoveryBox.appendChild(row);
+  });
+  recoveryBox.classList.remove('hidden');
+}
+
+async function restoreRecovery(id) {
+  const res = await bridge.recoveryGet(id);
+  if (!res || res.error) { showStatus((res && res.error) || 'Kurtarılamadı', 4000); return; }
+  const d = res.data || {};
+  state.path = res.path || null;
+  if (res.type === 'word') {
+    loadWordDoc({ html: d.html || '', page: d.page, header: d.header, footer: d.footer });
+    showScreen('word');
+    applyPage();
+    editor.focus();
+  } else {
+    state.connections = (d.connections || []).map((c) => ({ ...c }));
+    loadSheets(d.sheets);
+    showScreen('excel');
+  }
+  setDirty(true);
+  state.recovered = true;
+  updateTitle();
+  // yeni oturum kopyası yazılmadan eskisini silme
+  clearTimeout(rec.timer); rec.timer = 0;
+  await recoveryFlush();
+  await bridge.recoveryDelete(id);
+  showStatus('Kurtarılan belge yüklendi; kaydetmeyi unutmayın', 5000);
+}
+
+loadSettings();
 
 showScreen('start');
