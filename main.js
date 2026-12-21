@@ -568,6 +568,7 @@ app.on('second-instance', (_evt, argv, cwd) => {
   }
 });
 
+app.setAppUserModelId('com.alexderol.yazgac'); // görev çubuğu gruplaması ve simgesi
 app.whenReady().then(() => {
   buildMenu();
   if (!dosyalariAc(dosyaArgumanlari(process.argv))) createWindow();

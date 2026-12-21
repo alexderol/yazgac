@@ -4,16 +4,99 @@
   "description": "Yazgaç - Basit Word ve Excel editörü",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "dist": "electron-builder --win",
+    "pack": "electron-builder --win --dir"
   },
   "license": "MIT",
   "devDependencies": {
-    "electron": "^45.3.3"
+    "electron": "^45.3.3",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
     "docx": "^9.15.4",
     "exceljs": "^4.4.0",
     "mammoth": "^1.13.0",
     "xlsx": "^0.18.5"
+  },
+  "author": "Erol Demir",
+  "homepage": "https://github.com/alexderol/yazgac",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alexderol/yazgac.git"
+  },
+  "build": {
+    "appId": "com.alexderol.yazgac",
+    "productName": "Yazgaç",
+    "copyright": "Copyright © 2026 Erol Demir",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "electronLanguages": [
+      "tr",
+      "en-US"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "sql-sorgu.ps1"
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer.js",
+      "office.js",
+      "veri-baglanti.js",
+      "sql.js",
+      "sql-sorgu.ps1",
+      "isitma.js",
+      "index.html",
+      "style.css",
+      "build/icon.ico",
+      "build/icon.png",
+      "build/logo.jpg",
+      "ornekler/**",
+      "package.json"
+    ],
+    "win": {
+      "executableName": "Yazgac",
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Yazgaç",
+      "runAfterFinish": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerLanguages": [
+        "tr_TR"
+      ],
+      "language": "1055",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Yazgac-Setup-${version}.${ext}",
+      "allowElevation": false,
+      "include": "build/installer.nsh"
+    },
+    "portable": {
+      "artifactName": "Yazgac-Tasinabilir-${version}.${ext}"
+    }
   }
 }

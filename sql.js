@@ -6,7 +6,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { sqlClientString } = require('./veri-baglanti');
 
-const SCRIPT = path.join(__dirname, 'sql-sorgu.ps1');
+// Paketli sürümde betik asar içinde okunamaz (PowerShell ayrı süreç): asarUnpack ile açılmış kopya kullanılır.
+const SCRIPT = path.join(__dirname, 'sql-sorgu.ps1').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
 
 function psExe() {
   if (process.platform === 'win32') return 'powershell.exe';
