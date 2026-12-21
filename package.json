@@ -100,6 +100,7 @@
       "category": "public.app-category.productivity",
       "icon": "build/icon-kaynak.png",
       "identity": "-",
+      "hardenedRuntime": false,
       "target": [
         {
           "target": "dmg"

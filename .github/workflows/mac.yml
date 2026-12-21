@@ -1,12 +1,12 @@
-name: Mac derlemesi
+name: Mac build
 
-# macOS paketi (.dmg) yalnızca macOS üzerinde derlenebilir; bu iş akışı GitHub'ın Mac makinesinde derler
-# ve dosyaları ilgili release'e ekler.
+# A macOS package (.dmg) can only be built on macOS; this workflow builds it on a GitHub-hosted Mac
+# and attaches the files to the matching release.
 on:
   workflow_dispatch:
     inputs:
-      etiket:
-        description: 'Dosyaların ekleneceği release etiketi (ör. v1.0.0)'
+      tag:
+        description: 'Release tag to attach the files to (e.g. v1.0.0)'
         required: true
         default: 'v1.0.0'
   push:
@@ -20,7 +20,7 @@ jobs:
   mac:
     runs-on: macos-latest
     env:
-      ETIKET: ${{ github.event_name == 'workflow_dispatch' && inputs.etiket || github.ref_name }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
 
@@ -31,16 +31,16 @@ jobs:
 
       - run: npm ci
 
-      - name: Derle (Intel ve Apple Silicon)
+      - name: Build (Intel and Apple Silicon)
         run: npm run dist:mac
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
-      - name: İmzayı doğrula
+      - name: Verify signature
         run: |
-          for uyg in dist/mac*/*.app; do
-            echo "== $uyg"
-            codesign --verify --deep --strict --verbose=2 "$uyg"
+          for app in dist/mac*/*.app; do
+            echo "== $app"
+            codesign --verify --deep --strict --verbose=2 "$app"
           done
 
       - uses: actions/upload-artifact@v4
@@ -49,10 +49,10 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-      - name: Release'e ekle
+      - name: Attach to release
         run: |
-          # Etiket push'unda release henüz yoksa taslak olarak oluşturulur
-          gh release view "$ETIKET" >/dev/null 2>&1 || gh release create "$ETIKET" --draft --title "Yazgaç ${ETIKET#v}" --notes ""
-          gh release upload "$ETIKET" dist/*.dmg --clobber
+          # On a tag push the release may not exist yet; create it as a draft
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Yazgaç ${TAG#v}" --notes ""
+          gh release upload "$TAG" dist/*.dmg --clobber
         env:
           GH_TOKEN: ${{ github.token }}
