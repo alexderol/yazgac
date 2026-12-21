@@ -2302,7 +2302,7 @@ const insertHr = () => insertRule('<hr><p><br></p>', 'Yatay çizgi');
 const isRule = (el) => !!el && (el.tagName === 'HR' || el.classList.contains('pgbrk'));
 
 editor.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); insertPageBreak(); return; }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); insertPageBreak(); return; }
   if ((e.key !== 'Backspace' && e.key !== 'Delete') || e.ctrlKey || e.altKey || e.metaKey) return;
   const s = window.getSelection();
   if (!s.rangeCount) return;
@@ -2834,7 +2834,7 @@ function setHf(el, html) {
   el.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, (e.clipboardData || window.clipboardData).getData('text/plain')); });
   el.addEventListener('dragover', (e) => e.preventDefault());
   el.addEventListener('drop', (e) => e.preventDefault());
-  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.ctrlKey) e.preventDefault(); });
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.preventDefault(); });
 });
 
 function hfBlocks(el) {

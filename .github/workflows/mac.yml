@@ -1,0 +1,58 @@
+name: Mac derlemesi
+
+# macOS paketi (.dmg) yalnızca macOS üzerinde derlenebilir; bu iş akışı GitHub'ın Mac makinesinde derler
+# ve dosyaları ilgili release'e ekler.
+on:
+  workflow_dispatch:
+    inputs:
+      etiket:
+        description: 'Dosyaların ekleneceği release etiketi (ör. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    env:
+      ETIKET: ${{ github.event_name == 'workflow_dispatch' && inputs.etiket || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Derle (Intel ve Apple Silicon)
+        run: npm run dist:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: İmzayı doğrula
+        run: |
+          for uyg in dist/mac*/*.app; do
+            echo "== $uyg"
+            codesign --verify --deep --strict --verbose=2 "$uyg"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yazgac-mac
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Release'e ekle
+        run: |
+          # Etiket push'unda release henüz yoksa taslak olarak oluşturulur
+          gh release view "$ETIKET" >/dev/null 2>&1 || gh release create "$ETIKET" --draft --title "Yazgaç ${ETIKET#v}" --notes ""
+          gh release upload "$ETIKET" dist/*.dmg --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

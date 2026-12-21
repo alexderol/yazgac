@@ -6,7 +6,8 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win",
-    "pack": "electron-builder --win --dir"
+    "pack": "electron-builder --win --dir",
+    "dist:mac": "electron-builder --mac --x64 --arm64 --publish never"
   },
   "license": "MIT",
   "devDependencies": {
@@ -94,6 +95,31 @@
       "artifactName": "Yazgac-Setup-${version}.${ext}",
       "allowElevation": false,
       "include": "build/installer.nsh"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon-kaynak.png",
+      "identity": "-",
+      "target": [
+        {
+          "target": "dmg"
+        }
+      ],
+      "artifactName": "Yazgac-${version}-mac-${arch}.${ext}",
+      "fileAssociations": [
+        {
+          "ext": ["docx"],
+          "name": "Word Belgesi",
+          "role": "Editor",
+          "rank": "Alternate"
+        },
+        {
+          "ext": ["xlsx", "xlsm", "xls", "csv"],
+          "name": "Excel Tablosu",
+          "role": "Editor",
+          "rank": "Alternate"
+        }
+      ]
     },
     "portable": {
       "artifactName": "Yazgac-Tasinabilir-${version}.${ext}"

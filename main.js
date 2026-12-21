@@ -187,6 +187,7 @@ function buildMenu() {
       ],
     },
   ];
+  if (process.platform === 'darwin') template.unshift({ role: 'appMenu' }); // macOS'ta ilk menü uygulama menüsüdür
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -568,10 +569,18 @@ app.on('second-instance', (_evt, argv, cwd) => {
   }
 });
 
+// macOS: Finder'da çift tık / "Birlikte Aç" dosya yolunu argv ile değil bu olayla iletir (uygulama hazır olmadan da gelebilir).
+const bekleyenDosyalar = [];
+app.on('open-file', (evt, dosya) => {
+  evt.preventDefault();
+  if (!OPENABLE_EXT.includes(path.extname(dosya).toLowerCase())) return;
+  if (app.isReady()) createWindow(dosya); else bekleyenDosyalar.push(dosya);
+});
+
 app.setAppUserModelId('com.alexderol.yazgac'); // görev çubuğu gruplaması ve simgesi
 app.whenReady().then(() => {
   buildMenu();
-  if (!dosyalariAc(dosyaArgumanlari(process.argv))) createWindow();
+  if (!dosyalariAc([...dosyaArgumanlari(process.argv), ...bekleyenDosyalar.splice(0)])) createWindow();
   setImmediate(yazimUygula); // pencere oluşturulduktan sonra: açılış yolunu geciktirmesin
   // Pencere açıldıktan sonra boşta, ayrı bir süreçte kütüphaneleri okutup disk önbelleğini ısıt:
   // ilk dosya açma hızlanır, ana süreç bloklanmaz.
